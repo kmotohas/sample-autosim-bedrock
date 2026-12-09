@@ -2,10 +2,23 @@
 
 ![AWS アーキテクチャー図](architecture/architecture.png)
 
-図は `docs/architecture/diagram.py`（[diagrams](https://diagrams.mingrammer.com/) + Graphviz、AWS 公式アイコン）から生成しています。
+図の元データは draw.io 形式の [`architecture/architecture.drawio`](architecture/architecture.drawio) です（AWS 公式アイコン `mxgraph.aws4`）。
+[draw.io](https://app.diagrams.net/) か draw.io Desktop でそのまま開いて編集できます。
+
+| ファイル | 役割 |
+|---|---|
+| `architecture/architecture.drawio` | 図の本体（編集はこれを開く） |
+| `architecture/architecture.png` / `.svg` | README などに載せる画像 |
+| `architecture/build_drawio.py` | `.drawio` を座標つきで生成するスクリプト（任意） |
+| `architecture/render.mjs` | draw.io ビューアーで PNG と SVG に書き出すスクリプト（任意） |
+
+draw.io で直接編集した場合は、`build_drawio.py` を再実行すると上書きされます。どちらか一方で管理してください。
+画像は draw.io の「ファイル → エクスポート」でも書き出せます。スクリプトで書き出すときは次を実行します。
 
 ```sh
-uv run docs/architecture/diagram.py   # Graphviz の dot と日本語フォント（Noto Sans CJK JP）が必要
+python3 docs/architecture/build_drawio.py
+npm i playwright && npx playwright install chromium
+node docs/architecture/render.mjs
 ```
 
 ## 構成要素
