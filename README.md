@@ -79,12 +79,6 @@ AutoSim には「4 フレームから 20 フレーム先までの後流を、未
 
 - **Fargate では bubblewrap が使えません**（非特権ユーザー名前空間が無効）。そのため AutoSim のエージェント用サンドボックスは働かず、Claude Code はコンテナ内のファイル（検証・テストデータを含む）を読めます。ジョブは `agentIsolation: container-only` を記録します。境界はコンテナ・IAM・ネットワークで作っています。
   - 対策：1 つのデータ境界（車種・プロジェクト）ごとに 1 スタックをデプロイします。カーネル分離が必要なら、bubblewrap が動く EC2 コンピューティング環境に切り替えます。
-- **global 推論プロファイルは、推論を世界中の商用リージョンへ転送する場合があります**。データを国内に留める必要があるときは、日本国内だけで処理する推論プロファイルに切り替えます。
-
-```sh
-npx cdk deploy -c bedrockInferenceProfileId=jp.anthropic.claude-opus-5-5
-```
-
 - CodeBuild はイメージ取得のため VPC 外で動き、public.ecr.aws・ghcr.io・npm・PyPI・Debian から取得します。社内ミラーを使う場合は Dockerfile のベースイメージと取得元を差し替えます。
 
 ## 前提
