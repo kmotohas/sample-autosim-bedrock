@@ -1,4 +1,9 @@
-"""Scrambled Latin hypercube for a low-Re 2D model, not production RANS/LES."""
+"""Scrambled Latin hypercube for a low-Re 2D model, not production RANS/LES.
+
+The body and the (effective) fluid are fixed, so the Reynolds number follows
+the inflow speed: Re = RE_PER_SPEED * U. The effective viscosity is far above
+air so that the 2D lattice stays stable and resolved (Re 160-640).
+"""
 
 import numpy as np
 
@@ -7,8 +12,9 @@ RANGES = {
     "inflow_speed": (10., 40.),
     "slant_angle": (0., 40.),
     "ground_clearance": (0.10, 0.25),
-    "reynolds_number": (220., 650.),
 }
+RE_PER_SPEED = 16.0  # 1/(m/s): Re = U * L / nu_eff with L = 1.8 m body length
+SCALARS = (*RANGES, "reynolds_number")
 
 
 def scenario(index, n, seed):
@@ -19,4 +25,5 @@ def scenario(index, n, seed):
     for name, (low, high) in RANGES.items():
         samples = (rng.permutation(n) + rng.random(n)) / n
         result[name] = float(low + samples[index] * (high - low))
+    result["reynolds_number"] = RE_PER_SPEED * result["inflow_speed"]
     return result
