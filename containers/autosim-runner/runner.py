@@ -162,4 +162,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if "AGENT" in os.environ:
+        from runner_v2 import main as run_v2
+        sys.exit(run_v2())
     main()
