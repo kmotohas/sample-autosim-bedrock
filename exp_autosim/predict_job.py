@@ -25,6 +25,15 @@ def location(uri, prefix=False):
     return parsed.netloc, path + '/' if prefix else path
 
 
+def evaluator_python():
+    """The interpreter AutoSim used to score candidates during the search (same libraries, e.g. scipy)."""
+    shown = subprocess.run(['autosim', 'setup', '--show'], check=True, capture_output=True, text=True).stdout
+    for line in shown.splitlines():
+        if 'AUTOSIM_EVAL_PYTHON=' in line:
+            return line.split('AUTOSIM_EVAL_PYTHON=', 1)[1].strip().strip('"\'')
+    raise RuntimeError('autosim setup --show did not report AUTOSIM_EVAL_PYTHON')
+
+
 def main():
     s3 = boto3.client('s3')
     with tempfile.TemporaryDirectory(dir='/work') as temp:
@@ -38,7 +47,7 @@ def main():
             local[name] = root / Path(key).name
             s3.download_file(src_bucket, key, str(local[name]))
         out = root / 'pred.npz'
-        cmd = [sys.executable, str(Path(__file__).with_name('predict.py')),
+        cmd = [evaluator_python(), str(Path(__file__).with_name('predict.py')),
                '--train-size', os.environ['TRAIN_SIZE'], '--run-label', os.environ['RUN_LABEL'],
                '--seed', os.environ.get('SEED', '0'), '--out', str(out)]
         for name, path in local.items():

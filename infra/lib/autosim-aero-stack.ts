@@ -133,6 +133,13 @@ export class AutoSimAeroStack extends cdk.Stack {
     const bedrockStatements = bedrockAccess(profileId, 'Invoke');
     const experimentProfiles = props.experimentProfileIds.filter((id) => id !== profileId);
     const experimentBedrock = experimentProfiles.flatMap((id, n) => bedrockAccess(id, `Experiment${n}`));
+    // Codex calls Bedrock's OpenAI-compatible Responses API, which also authorizes the account's default project.
+    if (props.experimentProfileIds.some((id) => id.includes('.openai.'))) {
+      experimentBedrock.push(new iam.PolicyStatement({
+        sid: 'ExperimentDefaultProject', actions: invokeActions,
+        resources: [`arn:aws:bedrock:${region}:${account}:project/default`],
+      }));
+    }
 
     const s3Endpoint = vpc.addGatewayEndpoint('S3Endpoint', { service: ec2.GatewayVpcEndpointAwsService.S3, subnets: [isolated] });
     s3Endpoint.addToPolicy(new iam.PolicyStatement({
@@ -371,7 +378,8 @@ export class AutoSimAeroStack extends cdk.Stack {
     // Auto Scaling, whose service-linked role would otherwise need grants on the project CMK.
     const gpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, `GpuEnv${props.maxGpuVcpus}`, {
       ...network,
-      instanceTypes: [new ec2.InstanceType('g6.xlarge'), new ec2.InstanceType('g6.2xlarge')],
+      // Several single-GPU types: Tokyo often lacks g6 capacity in a given AZ.
+      instanceTypes: ['g6.xlarge', 'g6.2xlarge', 'g6e.xlarge', 'g5.xlarge', 'g5.2xlarge', 'g4dn.xlarge', 'g4dn.2xlarge'].map((t) => new ec2.InstanceType(t)),
       useOptimalInstanceClasses: false,
       images: [{ imageType: batch.EcsMachineImageType.ECS_AL2023_NVIDIA }],
       allocationStrategy: batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,

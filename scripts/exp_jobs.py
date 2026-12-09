@@ -57,6 +57,16 @@ def submit(name, queue, definition, env, depends=(), array=None, timeout=None, m
     return job
 
 
+def reported_candidate(run_uri):
+    """S3 URI of the reported version's candidate.py, read from the run bundle's summary.md."""
+    text = subprocess.run(['aws', '--region', REGION, 's3', 'cp', run_uri + 'summary.md', '-'],
+                          check=True, capture_output=True, text=True).stdout
+    match = re.search(r'program: \[(attempts/[0-9a-f-]{36}/candidate\.py)\]', text)
+    if not match:
+        raise SystemExit(f'no reported program in {run_uri}summary.md')
+    return run_uri + match.group(1)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('command')
@@ -102,8 +112,9 @@ def main():
             'DATA_URI': f'{base}/data/', 'OUT_URI': f'{base}/autosim/{label}/'}, a.depends, memory_gib=a.memory_gib)
     elif a.command == 'program':
         label = safe(a.label)
+        candidate = a.candidate or reported_candidate(f'{base}/autosim/{label}/run/')
         submit(f'{exp}-program-{label}-{a.split}', cpu, o['OutAutoSimProgramJobDef'], {
-            'CANDIDATE_URI': a.candidate or f'{base}/autosim/{label}/selected/candidate.py',
+            'CANDIDATE_URI': candidate,
             'DATA_URI': f'{base}/data/', 'INPUTS_URI': f'{base}/inputs/{a.split}_inputs.npz',
             'TRAIN_SIZE': a.train_size, 'RUN_LABEL': label,
             'OUT_URI': f'{base}/pred/autosim/{label}/{a.split}.npz'}, a.depends, memory_gib=a.memory_gib)
