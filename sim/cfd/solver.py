@@ -80,5 +80,27 @@ class Tunnel:
         return drag/scale, lift/scale
 
     def boundaries(self):
-        self.f[:, :, 0] = self.inlet[:, :, 0]
-        self.f[:, :, -1] = self.f[:, :, -2]
+        """Non-equilibrium extrapolation (Guo et al. 2002) on the open boundaries.
+
+        Inlet: prescribed velocity (U, 0), density from the first interior column.
+        Outlet: prescribed density 1 (pressure reference), velocity from the last interior column.
+        A zero-gradient copy of all populations at the outlet has no pressure reference: total mass
+        then drifts and the flow slowly accelerates until the lattice goes unstable.
+        """
+        inner, outer = self._column_moments(1), self._column_moments(-2)
+        rho_in = inner[0]
+        self.f[:, :, 0] = (equilibrium(rho_in, self.speed, 0.)[:, :, 0]
+                           + self.f[:, :, 1] - equilibrium(*inner)[:, :, 0])
+        self.f[:, :, -1] = (equilibrium(1., outer[1], outer[2])[:, :, 0]
+                            + self.f[:, :, -2] - equilibrium(*outer)[:, :, 0])
+        # Corners where the inlet meets the moving road and the ceiling: equilibrium only.
+        # The non-equilibrium part copied there from a wall-adjacent cell destabilises high-Re runs.
+        for row in (0, -1):
+            self.f[:, row, 0] = equilibrium(rho_in[row], self.speed, 0.)[:, 0, 0]
+
+    def _column_moments(self, col):
+        pop = self.f[:, :, col:col + 1] if col >= 0 else self.f[:, :, col:col + 1 or None]
+        rho = pop.sum(axis=0)
+        ux = (pop[1]-pop[3]+pop[5]-pop[6]-pop[7]+pop[8])/rho
+        uy = (pop[2]-pop[4]+pop[5]+pop[6]-pop[7]-pop[8])/rho
+        return rho, ux, uy
