@@ -13,6 +13,7 @@ Environment: DATA_BUCKET, RUN_ID, BEDROCK_MODEL_ID, AWS_REGION,
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -123,8 +124,16 @@ def main():
         f"  model: {model}\n  effort: {effort}\n"
         # Fargate task-role credentials reach Claude Code only through this variable.
         "secret_env: [AWS_CONTAINER_CREDENTIALS_RELATIVE_URI]\n")
+    # Only the application's own copy (hidden from the agent when bwrap works) may remain on disk.
+    shutil.rmtree(cases)
+    shutil.rmtree(dataset)
     configure_claude(model)
-    subprocess.run(["autosim", "doctor", "--json"], check=False)
+    doctor = subprocess.run(["autosim", "doctor", "--json"], capture_output=True, text=True)
+    print(doctor.stdout, doctor.stderr, flush=True)
+    sandbox = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "true"],
+                             capture_output=True, text=True)
+    isolation = "bwrap" if sandbox.returncode == 0 else "container-only"
+    log(f"agent isolation: {isolation} {sandbox.stderr.strip()}")
 
     run_dir.parent.mkdir(parents=True)
     stop = threading.Event()
@@ -143,7 +152,7 @@ def main():
                           capture_output=True, text=True)
     (run_dir / "best.txt").write_text(best.stdout + best.stderr)
     manifest = {"runId": run_id, "model": model, "effort": effort, "iterations": iterations,
-                "autosimExitCode": code, "searchSeconds": round(elapsed, 1)}
+                "autosimExitCode": code, "searchSeconds": round(elapsed, 1), "agentIsolation": isolation}
     (run_dir / "job-manifest.json").write_text(json.dumps(manifest, indent=2))
     upload_tree(bucket, run_dir, base + "autosim/run/")
     upload_tree(bucket, app, base + "autosim/app/")

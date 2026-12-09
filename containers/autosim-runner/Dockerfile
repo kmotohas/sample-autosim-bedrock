@@ -18,7 +18,7 @@ RUN uv python install 3.12 && uv sync --frozen --no-dev --no-install-project
 COPY sim/cfd ./cfd
 COPY containers/autosim-runner/requirements.txt containers/autosim-runner/runner.py ./
 RUN uv pip install --python /opt/sim-venv/bin/python --no-cache -r requirements.txt \
- && chown -R autosim /opt/uv-python && mkdir -p /work && chown autosim /work
+ && mkdir -p /work && chown -R autosim /opt/uv-python /work /home/autosim
 USER 1001
 # AutoSim evaluator Python environment (recorded under ~/.config/autosim).
 RUN autosim setup --python 3.12 --installer uv --json && (autosim doctor --json || true)

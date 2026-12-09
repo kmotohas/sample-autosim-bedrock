@@ -17,6 +17,7 @@ def on_event(event, _context):
     props = event["ResourceProperties"]
     build = codebuild.start_build(
         projectName=os.environ["PROJECT_NAME"],
+        idempotencyToken=event["RequestId"][:64],
         environmentVariablesOverride=[
             {"name": "IMAGE_TAG", "value": props["ImageTag"], "type": "PLAINTEXT"},
         ],
