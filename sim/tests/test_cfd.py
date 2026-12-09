@@ -43,3 +43,14 @@ def test_assemble_round_trip(tmp_path):
         np.testing.assert_allclose(dataset['mean_cd'][0], data['cd'].mean())
         assert np.all(dataset['dt'] > 0)
     assert json.loads((tmp_path/'draft.json').read_text())['schema'] == 'autosim-problem/1'
+
+
+def test_hardest_corner_stays_stable():
+    """Fastest inflow (highest Re), lowest clearance, flat roof: the case that blew up at Re 600."""
+    import numpy as np
+    from cfd.run_scenario import generate
+    from cfd.scenarios import RANGES, RE_PER_SPEED
+    speed = RANGES["inflow_speed"][1]
+    data = generate(dict(inflow_speed=speed, slant_angle=0.0, ground_clearance=RANGES["ground_clearance"][0],
+                         reynolds_number=RE_PER_SPEED * speed))
+    assert np.isfinite(data["velocity_x"]).all() and np.isfinite(data["velocity_y"]).all()
