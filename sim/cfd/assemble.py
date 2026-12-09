@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .scenarios import RANGES
+from .scenarios import SCALARS
 from .solver import NX, NY
 
 
@@ -22,7 +22,7 @@ def draft():
                         'rolling road, free-slip ceiling and stationary bounce-back body. '
                         'Velocity in m/s; body cells are zero. Frame interval in seconds.'),
         'fields': {key: {'unit': 'm/s'} for key in FIELDS},
-        'scalars': {key: {'unit': unit} for key, unit in zip(RANGES, ('m/s','deg','m','1'))},
+        'scalars': {key: {'unit': unit} for key, unit in zip(SCALARS, ('m/s','deg','m','1'))},
         'staticFields': {'solid_mask': {'description': 'One inside vehicle, zero in fluid.'}},
         'aux': {'mean_cd': {'description': 'Frame-mean drag coefficient based on frontal height.'}},
         'dt': {'array': 'dt'}, 'windows': {'input': 4, 'horizon': 20, 'perTrajectory': 'first'},
@@ -38,7 +38,7 @@ def assemble(directory, output, draft_path):
     files = sorted(path for path in directory.glob('*.npz') if path.resolve() != output.resolve())
     if not files:
         raise ValueError('no scenario NPZs found')
-    arrays = {key: [] for key in (*FIELDS, *RANGES, 'dt', 'solid_mask', 'mean_cd')}
+    arrays = {key: [] for key in (*FIELDS, *SCALARS, 'dt', 'solid_mask', 'mean_cd')}
     for path in files:
         with np.load(path, allow_pickle=False) as data:
             for key in arrays:
