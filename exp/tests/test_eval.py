@@ -86,7 +86,8 @@ def test_cli(method, tmp_path):
         subprocess.run([sys.executable, *map(str, args)], cwd=root, check=True, env=env)
     run('-m', 'synthetic', tmp_path)
     target = tmp_path / 'test_id.npz'
-    run('-m', 'baselines.run', method, '--train', tmp_path/'train_pool.npz', '--val', tmp_path/'val.npz', '--input', target, '--out-root', tmp_path, '--ranks', 2, 4, '--alphas', .01, 1.)
+    run('-m', 'make_inputs', '--truth', target)
+    run('-m', 'baselines.run', method, '--train', tmp_path/'train_pool.npz', '--val', tmp_path/'val.npz', '--input', tmp_path/'test_id_inputs.npz', '--out-root', tmp_path, '--ranks', 2, 4, '--alphas', .01, 1.)
     payload = tmp_path/method/'default'/target.name
     run(root/'eval'/'score.py', '--truth', target, '--pred', payload, '--out', tmp_path/'scores.json')
     report = json.loads((tmp_path/'scores.json').read_text())

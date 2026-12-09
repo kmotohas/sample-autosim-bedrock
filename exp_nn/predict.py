@@ -11,7 +11,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from data import Split, STARTS
+from data import STARTS
 from engine import configure, Dynamics
 
 
@@ -35,12 +35,20 @@ def predict(checkpoint, data_dir, split, out, run_label, device, threads=8):
     destination.parent.mkdir(parents=True, exist_ok=True)
     sync(device)
     setup = perf_counter() - begin
-    with Split(data_dir / f'{split}.npz') as dataset, tempfile.TemporaryDirectory() as tmp:
-        shape = (len(dataset.ids) * len(STARTS), 64, *dataset.arrays['solid_mask'].shape[1:], 2)
+    with np.load(data_dir / f'{split}_inputs.npz', allow_pickle=False) as dataset, tempfile.TemporaryDirectory() as tmp:
+        if set(dataset.files) != {'condition_id', 'start', 'frames', 'solid_mask', 'scalars', 'dt'}:
+            raise ValueError('expected inputs-only archive')
+        ids, starts = dataset['condition_id'], dataset['start']
+        if list(zip(ids, starts)) != [(ident, start) for ident in np.unique(ids) for start in STARTS]:
+            raise ValueError('noncanonical inputs')
+        frames, masks = dataset['frames'], dataset['solid_mask']
+        static = np.column_stack((dataset['dt'], dataset['scalars'])).astype('f4')
+        if frames.shape != (len(ids), 4, *masks.shape[1:], 3):
+            raise ValueError('invalid input dimensions')
+        shape = (len(ids), 64, *masks.shape[1:], 2)
         buffer = np.lib.format.open_memmap(Path(tmp) / 'pred.npy', mode='w+', dtype=np.float16, shape=shape)
-        ids, starts = [], []
-        for index, (row, start) in enumerate(dataset.scoring()):
-            host = dataset.window(row, start, 0)
+        for index in range(len(ids)):
+            host = map(torch.from_numpy, (frames[index].transpose(0, 3, 1, 2), masks[index, None], static[index]))
             transfer_start = perf_counter()
             inputs = tuple(tensor.unsqueeze(0).to(device) for tensor in host)
             sync(device)
@@ -62,8 +70,6 @@ def predict(checkpoint, data_dir, split, out, run_label, device, threads=8):
                 result = torch.stack(list(net.velocity(*inputs)), 1)
                 output = result[0].movedim(1, -1).to(torch.float16).cpu().numpy()
             buffer[index] = output
-            ids.append(dataset.ids[row])
-            starts.append(start)
         hardware = (torch.cuda.get_device_name(device) if torch.device(device).type == 'cuda'
                     else platform.processor() or platform.machine())
         meta = dict(method=config['model'], run_label=run_label, seed=config['seed'], timing=timing,
