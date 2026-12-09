@@ -33,6 +33,20 @@ def test_model(name, tmp_path):
         assert torch.equal(run(), run())
 
 
+def write_inputs(truth, output):
+    """Same projection as exp/make_inputs.py (interface §2-3): 4 input frames per scoring window only."""
+    with np.load(truth) as data:
+        order = np.argsort(data['condition_id'], kind='stable')
+        pairs = [(row, start) for row in order for start in (0, 24, 48, 72)]
+        rows = np.array([row for row, _ in pairs])
+        fields = np.stack([data[key] for key in ('velocity_x', 'velocity_y', 'pressure')], -1)
+        scalars = np.stack([data[key] for key in ('inflow_speed', 'slant_angle', 'ground_clearance',
+                                                   'reynolds_number')], -1)
+        np.savez(output, frames=np.stack([fields[row, start:start + 4] for row, start in pairs]),
+                 condition_id=data['condition_id'][rows], start=np.array([start for _, start in pairs]),
+                 solid_mask=data['solid_mask'][rows], dt=data['dt'][rows], scalars=scalars[rows])
+
+
 def test_training_and_export(tmp_path):
     generate(tmp_path)
     args = parser().parse_args(['--model', 'unet', '--train-size', '2', '--width', '4', '--epochs', '3',
@@ -41,6 +55,7 @@ def test_training_and_export(tmp_path):
     report = fit(args)
     assert report['history'][-1]['train_loss'] < report['history'][0]['train_loss']
     assert report['best_score'] == min(row['val_vrmse'] for row in report['history'])
+    write_inputs(tmp_path / 'test_id.npz', tmp_path / 'test_id_inputs.npz')
     path = predict(args.out / 'best.pt', tmp_path, 'test_id', tmp_path, 'tiny', 'cpu', 1)
     with np.load(path) as archive:
         pred = archive['pred']
