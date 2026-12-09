@@ -4,6 +4,8 @@
 **AutoSim + Claude Code（Amazon Bedrock の Claude Opus 5.5, global 推論プロファイル）がシミュレーションモデル（サロゲート）を Python コードとして自動生成**するサンプルです。
 インフラはすべて AWS CDK（TypeScript）で構築し、自動車業界で求められる機密データの扱いを想定したセキュアな設定にしています。
 
+詳しい資料：[アーキテクチャー](docs/architecture.md) ・ [セキュリティ設計](docs/security.md) ・ [運用手順](docs/operations.md)
+
 以前の AWS Emulator 版は [`emulator/`](emulator/) に残しています。
 
 ![AWS アーキテクチャー図](docs/architecture/architecture.png)
