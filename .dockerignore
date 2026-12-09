@@ -1,2 +1,10 @@
-*
-!Dockerfile
+**/.venv
+**/__pycache__
+**/*.pyc
+sim/.verify
+sim/.pytest_cache
+infra
+emulator
+docs
+runs
+.git

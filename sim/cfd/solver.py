@@ -1,0 +1,78 @@
+"""D2Q9 regularized lattice Boltzmann solver, lengths in cells."""
+
+import numpy as np
+
+
+NX, NY = 128, 48
+DX = 0.05
+SPEED = 0.054
+LENGTH, HEIGHT = 36, 12
+CX = (0, 1, 0, -1, 0, 1, -1, -1, 1)
+CY = (0, 0, 1, 0, -1, 1, 1, -1, -1)
+OPP = (0, 3, 4, 1, 2, 7, 8, 5, 6)
+WEIGHTS = np.array([4/9] + [1/9]*4 + [1/36]*4, np.float32)[:, None, None]
+EX = np.array(CX, np.float32)[:, None, None]
+EY = np.array(CY, np.float32)[:, None, None]
+QXX, QYY, QXY = EX**2 - 1/3, EY**2 - 1/3, EX*EY
+
+
+def geometry(params):
+    row, col = np.indices((NY, NX), dtype=np.float32) + 0.5
+    along = col - 24
+    above = row - params['ground_clearance'] / DX
+    nose = np.sqrt(np.maximum(0, 1 - np.clip((along-7)/7, -1, 0)**2))
+    roof = HEIGHT - np.maximum(0, along-(LENGTH-10))*np.tan(np.deg2rad(params['slant_angle']))
+    return ((along >= 0) & (along < LENGTH) & (above >= 0) & (above <= roof)
+            & (np.abs(above-HEIGHT/2) <= HEIGHT/2*nose))
+
+
+def equilibrium(rho, ux, uy):
+    projection = 3*(EX*ux + EY*uy)
+    return WEIGHTS*rho*(1 + projection + 0.5*projection**2 - 1.5*(ux**2 + uy**2))
+
+
+class Tunnel:
+    def __init__(self, params):
+        self.solid = geometry(params)
+        self.relaxation = 1 / (0.5 + 3*SPEED*LENGTH/params['reynolds_number'])
+        self.rho = np.ones((NY, NX), np.float32)
+        self.f = equilibrium(self.rho, SPEED*(~self.solid).astype(np.float32), 0.)
+        self.links = [np.where(~self.solid & np.roll(self.solid, (-dy, -dx), (0, 1)))
+                      for dx, dy in zip(CX, CY)]
+        self.inlet = equilibrium(1., SPEED, 0.)
+
+    def moments(self):
+        pop = self.f
+        rho = pop.sum(axis=0)
+        ux = (pop[1]-pop[3]+pop[5]-pop[6]-pop[7]+pop[8])/rho
+        uy = (pop[2]-pop[4]+pop[5]+pop[6]-pop[7]-pop[8])/rho
+        ux[self.solid] = uy[self.solid] = 0
+        return rho, ux, uy
+
+    def step(self):
+        rho, ux, uy = self.moments()
+        local_eq = equilibrium(rho, ux, uy)
+        noneq = self.f - local_eq
+        diagonals = noneq[5]+noneq[6]+noneq[7]+noneq[8]
+        pxx, pyy = diagonals+noneq[1]+noneq[3], diagonals+noneq[2]+noneq[4]
+        pxy = noneq[5]-noneq[6]+noneq[7]-noneq[8]
+        post = local_eq + (4.5*(1-self.relaxation))*WEIGHTS*(QXX*pxx + QYY*pyy + 2*QXY*pxy)
+        drag = lift = 0.
+        for direction, (dx, dy) in enumerate(zip(CX, CY)):
+            self.f[direction] = np.roll(post[direction], (dy, dx), (0, 1))
+            if dy == 1:
+                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*SPEED
+            if dy == -1:
+                reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==1)
+                self.f[direction, -1] = np.roll(post[reflected, -1], dx)
+        for direction, (rows, cols) in enumerate(self.links[1:], 1):
+            incident = post[direction, rows, cols]
+            self.f[OPP[direction], rows, cols] = incident
+            exchange = 2*incident.sum(dtype=np.float64)
+            drag += CX[direction]*exchange
+            lift += CY[direction]*exchange
+        self.f[:, :, 0] = self.inlet[:, :, 0]
+        self.f[:, :, -1] = self.f[:, :, -2]
+        self.f[:, self.solid] = WEIGHTS[:, 0]
+        scale = 0.5*SPEED**2*HEIGHT
+        return drag/scale, lift/scale
