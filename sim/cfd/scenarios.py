@@ -2,7 +2,7 @@
 
 The body and the (effective) fluid are fixed, so the Reynolds number follows
 the inflow speed: Re = RE_PER_SPEED * U. The effective viscosity is far above
-air so that the 2D lattice stays stable and resolved (Re 160-640).
+air so that the 2D lattice stays stable and resolved (Re 120-480).
 """
 
 import numpy as np
@@ -13,7 +13,7 @@ RANGES = {
     "slant_angle": (0., 40.),
     "ground_clearance": (0.10, 0.25),
 }
-RE_PER_SPEED = 16.0  # 1/(m/s): Re = U * L / nu_eff with L = 1.8 m body length
+RE_PER_SPEED = 12.0  # 1/(m/s): Re = U * L / nu_eff with L = 1.8 m body length
 SCALARS = (*RANGES, "reynolds_number")
 
 
