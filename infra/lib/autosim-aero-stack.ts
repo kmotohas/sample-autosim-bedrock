@@ -379,6 +379,14 @@ export class AutoSimAeroStack extends cdk.Stack {
       encryptionConfiguration: new sfn.CustomerManagedEncryptionConfiguration(key),
     });
 
+    // Step Functions validates the CMK with the execution role at create time, before the
+    // state machine ARN exists, so the encryption-context-scoped CDK grant alone is not enough.
+    key.grant(pipeline.role, 'kms:Decrypt', 'kms:GenerateDataKey');
+    // With a customer managed key, Step Functions uses the "...Redacted" managed rule for Batch .sync.
+    pipeline.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['events:PutTargets', 'events:PutRule', 'events:DescribeRule'],
+      resources: [`arn:aws:events:${region}:${account}:rule/StepFunctionsGetEventsForBatchJobsRuleRedacted`],
+    }));
     // .sync polls and, on stop/timeout, terminates the jobs it submitted.
     pipeline.addToRolePolicy(new iam.PolicyStatement({ actions: ['batch:DescribeJobs'], resources: ['*'] }));
     pipeline.addToRolePolicy(new iam.PolicyStatement({ actions: ['batch:TerminateJob'], resources: [`arn:aws:batch:${region}:${account}:job/*`] }));
