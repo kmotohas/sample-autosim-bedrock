@@ -10,10 +10,21 @@
 
 ![AWS アーキテクチャー図](docs/architecture/architecture.png)
 
+図は draw.io で描いています。元データ [`docs/architecture/architecture.drawio`](docs/architecture/architecture.drawio) を [draw.io](https://app.diagrams.net/) で開くと編集できます。
+
 ## 実行結果の例
 
 64 条件・10 反復の実行で、Claude が 2D Navier–Stokes ソルバーに渦粘性モデルを加えたシミュレータを書きました。
-検証 RMSE は 0.988 m/s で、persistence（1.289 m/s）の 0.77 倍です。詳しくは [実行結果](docs/results.md) を見てください。
+検証 RMSE は 0.988 m/s で、persistence（1.289 m/s）の 0.77 倍です。
+条件は、検証 13 条件、20 フレーム先まで、両速度成分の平均です。
+
+| 段階 | 実測時間 |
+|---|---|
+| CFD スイープ（64 条件） | 2 分 25 秒 |
+| AutoSim 探索（10 反復） | 1 時間 49 分 |
+| パイプライン全体 | 1 時間 52 分 |
+
+詳しくは [実行結果](docs/results.md) を見てください。
 
 ![検証 RMSE の推移](docs/results/val_rmse.png)
 
@@ -128,7 +139,7 @@ uv run python -m cfd.run_scenario --index 0 --n-scenarios 8 --seed 17 --out case
 ## 費用の目安
 
 - 常時かかる費用：インターフェース型 VPC エンドポイント 4 種 × 2 AZ、KMS キー。使わないときはスタックを削除します。
-- 実行ごとの費用：Fargate（CFD は 2 vCPU/4 GiB × 条件数 × 約 1 分、AutoSim は 8 vCPU/16 GiB × 探索時間）、Bedrock のトークン。AutoSim の 1 反復は数十万〜100 万トークン程度です（大半はキャッシュ入力）。
+- 実行ごとの費用：Fargate（CFD は 2 vCPU/4 GiB × 条件数 × 1 条件あたり数十秒（計算は平均 4.5 秒、残りはコンテナ起動）、AutoSim は 8 vCPU/16 GiB × 探索時間）、Bedrock のトークン。10 反復の実行では、入力約 990 万トークン（88% がキャッシュ）、出力約 27 万トークンでした。
 - 料金は各サービスの料金ページで確認してください。
 
 ## 片付け
@@ -148,7 +159,9 @@ cd infra && npx cdk destroy
 | `containers/autosim-runner/` | AutoSim + Claude Code のイメージと実行スクリプト |
 | `sim/` | 2D 風洞 CFD、条件生成、データセット結合 |
 | `scripts/` | 実行開始と結果取得 |
-| `docs/architecture/` | アーキテクチャー図とその生成スクリプト |
+| `docs/` | アーキテクチャー、セキュリティ設計、運用手順、実行結果 |
+| `docs/architecture/` | 構成図（draw.io の `.drawio`、PNG、SVG）と生成・書き出しスクリプト |
+| `docs/results/` | 実行結果のグラフと、Claude が書いた最良のシミュレータ |
 | `emulator/` | 以前の AWS Emulator 版デモ |
 
 参考：[AutoSim](https://github.com/SakanaAI/AutoSim) ・ [AWS Batch on Fargate](https://docs.aws.amazon.com/batch/latest/userguide/fargate.html) ・ [Bedrock の global クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)
