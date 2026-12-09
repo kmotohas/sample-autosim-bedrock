@@ -365,15 +365,10 @@ export class AutoSimAeroStack extends cdk.Stack {
     const gpuTemplate = new ec2.LaunchTemplate(this, 'GpuLaunchTemplate', {
       requireImdsv2: true,
       httpPutResponseHopLimit: 1,
-      blockDevices: [{ deviceName: '/dev/xvda', volume: ec2.BlockDeviceVolume.ebs(200, { encrypted: true, kmsKey: key, volumeType: ec2.EbsDeviceVolumeType.GP3 }) }],
+      blockDevices: [{ deviceName: '/dev/xvda', volume: ec2.BlockDeviceVolume.ebs(200, { encrypted: true, volumeType: ec2.EbsDeviceVolumeType.GP3 }) }],
     });
-    key.grantEncryptDecrypt(new iam.ArnPrincipal(`arn:aws:iam::${account}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling`));
-    key.addToResourcePolicy(new iam.PolicyStatement({
-      sid: 'AllowEc2EbsForGpuInstances', principals: [new iam.AnyPrincipal()],
-      actions: ['kms:Encrypt', 'kms:Decrypt', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:CreateGrant', 'kms:DescribeKey'],
-      resources: ['*'],
-      conditions: { StringEquals: { 'kms:ViaService': `ec2.${region}.amazonaws.com`, 'kms:CallerAccount': account } },
-    }));
+    // Root volumes use EBS encryption with the AWS managed key: Batch launches instances through
+    // Auto Scaling, whose service-linked role would otherwise need grants on the project CMK.
     const gpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, `GpuEnv${props.maxGpuVcpus}`, {
       ...network,
       instanceTypes: [new ec2.InstanceType('g6.xlarge'), new ec2.InstanceType('g6.2xlarge')],
