@@ -105,17 +105,21 @@ export class AutoSimAeroStack extends cdk.Stack {
     const modelId = profileId.replace(/^(global|us|eu|apac|jp|au|ca|us-gov)\./, '');
     const profileArn = `arn:aws:bedrock:${region}:${account}:inference-profile/${profileId}`;
     const invokeActions = ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'];
+    // Global profile: source-Region model + Region-less global model (aws:RequestedRegion "unspecified").
+    // Geographic profiles (jp., us., ...) route inside their geography, so the model ARN keeps a Region wildcard.
+    const isGlobal = profileId.startsWith('global.');
+    const viaProfile = { 'bedrock:InferenceProfileArn': profileArn };
     const bedrockStatements = [
-      new iam.PolicyStatement({ sid: 'InvokeInferenceProfile', actions: [...invokeActions, 'bedrock:GetInferenceProfile'], resources: [profileArn] }),
+      new iam.PolicyStatement({ sid: 'InvokeInferenceProfile', actions: invokeActions, resources: [profileArn] }),
       new iam.PolicyStatement({
         sid: 'InvokeRoutedRegionalModel', actions: invokeActions,
-        resources: [`arn:aws:bedrock:*::foundation-model/${modelId}`],
-        conditions: { StringLike: { 'bedrock:InferenceProfileArn': profileArn } },
+        resources: [`arn:aws:bedrock:${isGlobal ? region : '*'}::foundation-model/${modelId}`],
+        conditions: { StringEquals: viaProfile },
       }),
-      ...(profileId.startsWith('global.') ? [new iam.PolicyStatement({
+      ...(isGlobal ? [new iam.PolicyStatement({
         sid: 'InvokeRoutedGlobalModel', actions: invokeActions,
         resources: [`arn:aws:bedrock:::foundation-model/${modelId}`],
-        conditions: { StringLike: { 'bedrock:InferenceProfileArn': profileArn } },
+        conditions: { StringEquals: { ...viaProfile, 'aws:RequestedRegion': 'unspecified' } },
       })] : []),
     ];
 
@@ -193,23 +197,12 @@ export class AutoSimAeroStack extends cdk.Stack {
       },
       buildSpec: codebuild.BuildSpec.fromObject({
         version: '0.2',
-        phases: {
-          pre_build: { commands: ['aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"'] },
-          build: {
-            commands: [
-              'set -eu',
-              'build() { repo="$1"; dockerfile="$2"; '
-                + 'if aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then echo "exists: $repo:$IMAGE_TAG"; return; fi; '
-                + 'docker build --pull -f "$dockerfile" -t "$REGISTRY/$repo:$IMAGE_TAG" . && docker push "$REGISTRY/$repo:$IMAGE_TAG"; }',
-              'build "$SOLVER_REPO" containers/cfd-solver/Dockerfile',
-              'build "$RUNNER_REPO" containers/autosim-runner/Dockerfile',
-            ],
-          },
-        },
+        phases: { build: { commands: ['bash containers/build-images.sh'] } },
       }),
     });
     solverRepo.grantPullPush(imageBuild);
     runnerRepo.grantPullPush(imageBuild);
+    imageBuild.addToRolePolicy(new iam.PolicyStatement({ actions: ['ecr:DescribeImages'], resources: [solverRepo.repositoryArn, runnerRepo.repositoryArn] }));
     source.grantRead(imageBuild);
 
     const handlerProps = {
@@ -287,6 +280,9 @@ export class AutoSimAeroStack extends cdk.Stack {
       retryAttempts: 3,
       retryStrategies: [
         batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.SPOT_INSTANCE_RECLAIMED),
+        // Fargate Spot interruption (ECS stoppedReason)
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.custom({ onStatusReason: 'Your Spot Task was interrupted*' })),
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.custom({ onStatusReason: 'ResourceInitializationError*' })),
         batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.CANNOT_PULL_CONTAINER),
         batch.RetryStrategy.of(batch.Action.EXIT, batch.Reason.custom({ onExitCode: '*' })),
       ],
@@ -317,7 +313,7 @@ export class AutoSimAeroStack extends cdk.Stack {
 
     // ---------------------------------------------------------------- Orchestration (Step Functions)
     const defaults = new sfn.Pass(this, 'Defaults', {
-      parameters: { scenarios: 48, seed: '17', iterations: '4', effort: 'high' },
+      parameters: { scenarios: 48, seed: 17, iterations: 4, effort: 'high' },
       resultPath: '$.defaults',
     });
     const merge = new sfn.Pass(this, 'MergeInput', {
@@ -332,11 +328,10 @@ export class AutoSimAeroStack extends cdk.Stack {
         environment: {
           RUN_ID: sfn.JsonPath.stringAt('$$.Execution.Name'),
           N_SCENARIOS: sfn.JsonPath.format('{}', sfn.JsonPath.stringAt('$.config.scenarios')),
-          SEED: sfn.JsonPath.stringAt('$.config.seed'),
+          SEED: sfn.JsonPath.format('{}', sfn.JsonPath.stringAt('$.config.seed')),
         },
       },
       resultPath: sfn.JsonPath.DISCARD,
-      taskTimeout: sfn.Timeout.duration(Duration.hours(2)),
     });
     const search = new tasks.BatchSubmitJob(this, 'AutoSimSearch', {
       jobName: 'autosim-search',
@@ -345,15 +340,14 @@ export class AutoSimAeroStack extends cdk.Stack {
       containerOverrides: {
         environment: {
           RUN_ID: sfn.JsonPath.stringAt('$$.Execution.Name'),
-          AUTOSIM_ITERATIONS: sfn.JsonPath.stringAt('$.config.iterations'),
+          AUTOSIM_ITERATIONS: sfn.JsonPath.format('{}', sfn.JsonPath.stringAt('$.config.iterations')),
           AGENT_EFFORT: sfn.JsonPath.stringAt('$.config.effort'),
         },
       },
       resultPath: sfn.JsonPath.DISCARD,
-      taskTimeout: sfn.Timeout.duration(Duration.hours(13)),
     });
     const failed = new sfn.Fail(this, 'PipelineFailed', { cause: 'A Batch job failed; see the job log in CloudWatch' });
-    const invalid = new sfn.Fail(this, 'InvalidInput', { cause: 'scenarios must be 5..512, effort low|medium|high|xhigh' });
+    const invalid = new sfn.Fail(this, 'InvalidInput', { cause: 'scenarios 5..512, seed >= 0, iterations 0..50 (numbers); effort low|medium|high|xhigh' });
     const done = new sfn.Pass(this, 'Results', {
       parameters: {
         'runId.$': '$$.Execution.Name',
@@ -367,6 +361,12 @@ export class AutoSimAeroStack extends cdk.Stack {
         sfn.Condition.isNumeric('$.config.scenarios'),
         sfn.Condition.numberGreaterThanEquals('$.config.scenarios', 5),
         sfn.Condition.numberLessThanEquals('$.config.scenarios', 512),
+        sfn.Condition.isNumeric('$.config.seed'),
+        sfn.Condition.numberGreaterThanEquals('$.config.seed', 0),
+        sfn.Condition.isNumeric('$.config.iterations'),
+        sfn.Condition.numberGreaterThanEquals('$.config.iterations', 0),
+        sfn.Condition.numberLessThanEquals('$.config.iterations', 50),
+        sfn.Condition.isString('$.config.effort'),
         sfn.Condition.or(...['low', 'medium', 'high', 'xhigh'].map((e) => sfn.Condition.stringEquals('$.config.effort', e))),
       ), sweep.next(search).next(done))
       .otherwise(invalid);
@@ -378,6 +378,10 @@ export class AutoSimAeroStack extends cdk.Stack {
       logs: { destination: logGroup('PipelineLogs', `/aws/vendedlogs/states/${name}-pipeline`), level: sfn.LogLevel.ALL, includeExecutionData: true },
       encryptionConfiguration: new sfn.CustomerManagedEncryptionConfiguration(key),
     });
+
+    // .sync polls and, on stop/timeout, terminates the jobs it submitted.
+    pipeline.addToRolePolicy(new iam.PolicyStatement({ actions: ['batch:DescribeJobs'], resources: ['*'] }));
+    pipeline.addToRolePolicy(new iam.PolicyStatement({ actions: ['batch:TerminateJob'], resources: [`arn:aws:batch:${region}:${account}:job/*`] }));
 
     // ---------------------------------------------------------------- Outputs
     new cdk.CfnOutput(this, 'StateMachineArn', { value: pipeline.stateMachineArn });
