@@ -4,11 +4,18 @@
 **AutoSim + Claude Code（Amazon Bedrock の Claude Opus 5.5, global 推論プロファイル）がシミュレーションモデル（サロゲート）を Python コードとして自動生成**するサンプルです。
 インフラはすべて AWS CDK（TypeScript）で構築し、自動車業界で求められる機密データの扱いを想定したセキュアな設定にしています。
 
-詳しい資料：[アーキテクチャー](docs/architecture.md) ・ [セキュリティ設計](docs/security.md) ・ [運用手順](docs/operations.md)
+詳しい資料：[アーキテクチャー](docs/architecture.md) ・ [セキュリティ設計](docs/security.md) ・ [運用手順](docs/operations.md) ・ [実行結果](docs/results.md)
 
 以前の AWS Emulator 版は [`emulator/`](emulator/) に残しています。
 
 ![AWS アーキテクチャー図](docs/architecture/architecture.png)
+
+## 実行結果の例
+
+64 条件・10 反復の実行で、Claude が 2D Navier–Stokes ソルバーに渦粘性モデルを加えたシミュレータを書きました。
+検証 RMSE は 0.988 m/s で、persistence（1.289 m/s）の 0.77 倍です。詳しくは [実行結果](docs/results.md) を見てください。
+
+![検証 RMSE の推移](docs/results/val_rmse.png)
 
 ## 処理の流れ
 
