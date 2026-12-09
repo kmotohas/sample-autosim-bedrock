@@ -2,3 +2,6 @@
 runs/
 .venv/
 __pycache__/
+infra/node_modules/
+infra/cdk.out/
+results/
