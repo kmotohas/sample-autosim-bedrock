@@ -1,0 +1,39 @@
+"""Train on train_pool and val only; publish local outputs to an explicit S3 run prefix."""
+
+import os
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import boto3
+
+from train import fit, parser
+
+
+def prefix(name):
+    uri = urlsplit(os.environ[name])
+    if uri.scheme != 's3' or not uri.netloc or uri.query or uri.fragment:
+        raise ValueError(f'{name} must be an s3://bucket/prefix URI')
+    return uri.netloc, uri.path.strip('/')
+
+
+def main():
+    source, source_key = prefix('DATA_URI')
+    target, target_key = prefix('OUT_URI')
+    client = boto3.client('s3')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for split in ('train_pool', 'val'):
+            name = f'{split}.npz'
+            client.download_file(source, '/'.join(filter(None, (source_key, name))), str(root / name))
+        options = ['--data-dir', str(root), '--out', str(root / 'out'), '--device', 'cuda']
+        for key in ('MODEL', 'TRAIN_SIZE', 'SEED', 'LR', 'WIDTH'):
+            if key in os.environ:
+                options.extend(('--' + key.lower().replace('_', '-'), os.environ[key]))
+        fit(parser().parse_args(options))
+        for path in sorted((root / 'out').glob('*')):
+            client.upload_file(str(path), target, '/'.join(filter(None, (target_key, path.name))))
+
+
+if __name__ == '__main__':
+    main()

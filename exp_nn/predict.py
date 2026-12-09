@@ -1,0 +1,86 @@
+"""Write interface §4 predictions, timing resident batch-one rollouts separately from I/O."""
+
+import argparse
+import json
+import platform
+import sys
+import tempfile
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from data import Split, STARTS
+from engine import configure, Dynamics
+
+
+def sync(device):
+    if torch.device(device).type == 'cuda':
+        torch.cuda.synchronize(device)
+
+
+@torch.inference_mode()
+def predict(checkpoint, data_dir, split, out, run_label, device, threads=8):
+    if not run_label or Path(run_label).name != run_label or run_label in ('.', '..'):
+        raise ValueError('run label must be a single directory name')
+    begin = perf_counter()
+    state = torch.load(checkpoint, map_location='cpu', weights_only=True)
+    config = state['config']
+    configure(config['seed'], threads)
+    net = Dynamics(config['model'], config['width'], state['stats'])
+    net.load_state_dict(state['state'])
+    net.to(device).eval()
+    destination = out / 'predictions' / config['model'] / run_label / f'{split}.npz'
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    sync(device)
+    setup = perf_counter() - begin
+    with Split(data_dir / f'{split}.npz') as dataset, tempfile.TemporaryDirectory() as tmp:
+        shape = (len(dataset.ids) * len(STARTS), 64, *dataset.arrays['solid_mask'].shape[1:], 2)
+        buffer = np.lib.format.open_memmap(Path(tmp) / 'pred.npy', mode='w+', dtype=np.float16, shape=shape)
+        ids, starts = [], []
+        for index, (row, start) in enumerate(dataset.scoring()):
+            host = dataset.window(row, start, 0)
+            transfer_start = perf_counter()
+            inputs = tuple(tensor.unsqueeze(0).to(device) for tensor in host)
+            sync(device)
+            if index == 0:
+                transfer = perf_counter() - transfer_start
+                durations = []
+                for _ in range(21):
+                    begin = perf_counter()
+                    result = torch.stack(list(net.velocity(*inputs)), 1)
+                    sync(device)
+                    durations.append(perf_counter() - begin)
+                timing = dict(setup_s=setup, input_transfer_s=transfer, first_call_s=durations[0],
+                              repetitions=20, batch_size=1, steps=64, median_s=float(np.median(durations[1:])),
+                              p95_s=float(np.percentile(durations[1:], 95)))
+                begin = perf_counter()
+                output = result[0].movedim(1, -1).to(torch.float16).cpu().numpy()
+                timing['output_cast_transfer_s'] = perf_counter() - begin
+            else:
+                result = torch.stack(list(net.velocity(*inputs)), 1)
+                output = result[0].movedim(1, -1).to(torch.float16).cpu().numpy()
+            buffer[index] = output
+            ids.append(dataset.ids[row])
+            starts.append(start)
+        hardware = (torch.cuda.get_device_name(device) if torch.device(device).type == 'cuda'
+                    else platform.processor() or platform.machine())
+        meta = dict(method=config['model'], run_label=run_label, seed=config['seed'], timing=timing,
+                    versions=dict(torch=str(torch.__version__), numpy=np.__version__, python=sys.version.split()[0]),
+                    device=str(device), hardware=hardware, threads=threads)
+        np.savez(destination, pred=buffer, start=np.array(starts, dtype=np.int64), condition_id=np.array(ids),
+                 meta_json=json.dumps(meta))
+    return destination
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--checkpoint', type=Path, required=True)
+    cli.add_argument('--data-dir', type=Path, required=True)
+    cli.add_argument('--split', choices=['train_pool', 'val', 'test_id', 'test_ood_slant', 'test_ood_speed'], required=True)
+    cli.add_argument('--out', type=Path, required=True)
+    cli.add_argument('--run-label', required=True)
+    cli.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    cli.add_argument('--threads', type=int, default=8)
+    predict(**vars(cli.parse_args()))
