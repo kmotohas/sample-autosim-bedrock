@@ -25,6 +25,10 @@ export interface AutoSimAeroStackProps extends cdk.StackProps {
   readonly maxSolverVcpus: number;
   /** Keep the data bucket and the encryption key when the stack is deleted. */
   readonly retainData: boolean;
+  /** Extra inference profiles the experiment's AutoSim searches may use (plan §6.1). */
+  readonly experimentProfileIds: string[];
+  /** Upper bound of the GPU instances' vCPUs (EC2 quota for G instances). */
+  readonly maxGpuVcpus: number;
 }
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
@@ -100,28 +104,35 @@ export class AutoSimAeroStack extends cdk.Stack {
     const workloadSg = new ec2.SecurityGroup(this, 'BatchWorkloadSg', { vpc, allowAllOutbound: false, description: 'Batch jobs: HTTPS to VPC endpoints and S3 only' });
     endpointSg.addIngressRule(workloadSg, ec2.Port.tcp(443), 'HTTPS from Batch workloads only');
 
-    // Bedrock: the inference profile and the foundation models it routes to.
-    const profileId = props.bedrockInferenceProfileId;
-    const modelId = profileId.replace(/^(global|us|eu|apac|jp|au|ca|us-gov)\./, '');
-    const profileArn = `arn:aws:bedrock:${region}:${account}:inference-profile/${profileId}`;
-    const invokeActions = ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'];
+    // Bedrock: each inference profile and the foundation models it routes to.
     // Global profile: source-Region model + Region-less global model (aws:RequestedRegion "unspecified").
     // Geographic profiles (jp., us., ...) route inside their geography, so the model ARN keeps a Region wildcard.
-    const isGlobal = profileId.startsWith('global.');
-    const viaProfile = { 'bedrock:InferenceProfileArn': profileArn };
-    const bedrockStatements = [
-      new iam.PolicyStatement({ sid: 'InvokeInferenceProfile', actions: invokeActions, resources: [profileArn] }),
-      new iam.PolicyStatement({
-        sid: 'InvokeRoutedRegionalModel', actions: invokeActions,
-        resources: [`arn:aws:bedrock:${isGlobal ? region : '*'}::foundation-model/${modelId}`],
-        conditions: { StringEquals: viaProfile },
-      }),
-      ...(isGlobal ? [new iam.PolicyStatement({
-        sid: 'InvokeRoutedGlobalModel', actions: invokeActions,
-        resources: [`arn:aws:bedrock:::foundation-model/${modelId}`],
-        conditions: { StringEquals: { ...viaProfile, 'aws:RequestedRegion': 'unspecified' } },
-      })] : []),
-    ];
+    const invokeActions = ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'];
+    const profileArnOf = (id: string) => `arn:aws:bedrock:${region}:${account}:inference-profile/${id}`;
+    const bedrockAccess = (id: string, sid: string) => {
+      const arn = profileArnOf(id);
+      const model = id.replace(/^(global|us|eu|apac|jp|au|ca|us-gov)\./, '');
+      const isGlobal = id.startsWith('global.');
+      const viaProfile = { 'bedrock:InferenceProfileArn': arn };
+      return [
+        new iam.PolicyStatement({ sid: `${sid}Profile`, actions: invokeActions, resources: [arn] }),
+        new iam.PolicyStatement({
+          sid: `${sid}RegionalModel`, actions: invokeActions,
+          resources: [`arn:aws:bedrock:${isGlobal ? region : '*'}::foundation-model/${model}`],
+          conditions: { StringEquals: viaProfile },
+        }),
+        ...(isGlobal ? [new iam.PolicyStatement({
+          sid: `${sid}GlobalModel`, actions: invokeActions,
+          resources: [`arn:aws:bedrock:::foundation-model/${model}`],
+          conditions: { StringEquals: { ...viaProfile, 'aws:RequestedRegion': 'unspecified' } },
+        })] : []),
+      ];
+    };
+    const profileId = props.bedrockInferenceProfileId;
+    const profileArn = profileArnOf(profileId);
+    const bedrockStatements = bedrockAccess(profileId, 'Invoke');
+    const experimentProfiles = props.experimentProfileIds.filter((id) => id !== profileId);
+    const experimentBedrock = experimentProfiles.flatMap((id, n) => bedrockAccess(id, `Experiment${n}`));
 
     const s3Endpoint = vpc.addGatewayEndpoint('S3Endpoint', { service: ec2.GatewayVpcEndpointAwsService.S3, subnets: [isolated] });
     s3Endpoint.addToPolicy(new iam.PolicyStatement({
@@ -139,7 +150,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     interfaceEndpoint('EcrDockerEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER);
     interfaceEndpoint('LogsEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS);
     const bedrockEndpoint = interfaceEndpoint('BedrockRuntimeEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME);
-    for (const statement of bedrockStatements) {
+    for (const statement of [...bedrockStatements, ...experimentBedrock]) {
       const forEndpoint = statement.copy({ principals: [new iam.AnyPrincipal()] });
       bedrockEndpoint.addToPolicy(forEndpoint);
     }
@@ -171,6 +182,8 @@ export class AutoSimAeroStack extends cdk.Stack {
     });
     const solverRepo = repository('SolverRepo', `${name}/cfd-solver`);
     const runnerRepo = repository('RunnerRepo', `${name}/autosim-runner`);
+    const toolsRepo = repository('ExpToolsRepo', `${name}/exp-tools`);
+    const nnRepo = repository('NnRepo', `${name}/nn`);
 
     const source = new s3assets.Asset(this, 'ContainerSource', {
       path: REPO_ROOT,
@@ -195,6 +208,7 @@ export class AutoSimAeroStack extends cdk.Stack {
         REGISTRY: { value: `${account}.dkr.ecr.${region}.amazonaws.com` },
         SOLVER_REPO: { value: solverRepo.repositoryName },
         RUNNER_REPO: { value: runnerRepo.repositoryName },
+        TOOLS_REPO: { value: toolsRepo.repositoryName },
       },
       buildSpec: codebuild.BuildSpec.fromObject({
         version: '0.2',
@@ -313,6 +327,130 @@ export class AutoSimAeroStack extends cdk.Stack {
     solverJob.node.addDependency(images);
     runnerJob.node.addDependency(images);
 
+    // ================================================================ Experiment (docs/experiment-plan.md)
+    // S3 layout: exp/<exp-id>/{data,inputs,autosim,nn,pred,metrics,report}/...  (interface: docs/exp/interface.md)
+    // Trust boundary: only the tools role reads truth splits beyond train_pool/val; searches and models never do.
+    [toolsRepo, nnRepo].forEach((repo) => { repo.grantPull(executionRole); repo.grantPullPush(imageBuild); });
+    imageBuild.addToRolePolicy(new iam.PolicyStatement({ actions: ['ecr:DescribeImages'], resources: [toolsRepo.repositoryArn] }));
+
+    // x86_64 build for the CUDA image (the main build project is arm64).
+    const nnBuild = new codebuild.Project(this, 'NnImageBuild', {
+      description: 'Builds the CUDA PyTorch image for linux/amd64 GPU jobs',
+      source: codebuild.Source.s3({ bucket: source.bucket, path: source.s3ObjectKey }),
+      environment: { buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2_5, computeType: codebuild.ComputeType.LARGE, privileged: true },
+      encryptionKey: key,
+      timeout: Duration.minutes(60),
+      logging: { cloudWatch: { logGroup: buildLogs } },
+      environmentVariables: {
+        REGISTRY: { value: `${account}.dkr.ecr.${region}.amazonaws.com` },
+        NN_REPO: { value: nnRepo.repositoryName },
+      },
+      buildSpec: codebuild.BuildSpec.fromObject({ version: '0.2', phases: { build: { commands: ['bash containers/build-nn-image.sh'] } } }),
+    });
+    nnRepo.grantPullPush(nnBuild);
+    nnBuild.addToRolePolicy(new iam.PolicyStatement({ actions: ['ecr:DescribeImages'], resources: [nnRepo.repositoryArn] }));
+    source.grantRead(nnBuild);
+    for (const fn of [onEvent, isComplete]) {
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds'], resources: [nnBuild.projectArn] }));
+    }
+    const nnImages = new cdk.CustomResource(this, 'NnImages', {
+      serviceToken: provider.serviceToken, properties: { ImageTag: imageTag, ProjectName: nnBuild.projectName },
+    });
+
+    // ECS agent endpoints: EC2 container instances in isolated subnets register through these.
+    interfaceEndpoint('EcsEndpoint', ec2.InterfaceVpcEndpointAwsService.ECS);
+    interfaceEndpoint('EcsAgentEndpoint', ec2.InterfaceVpcEndpointAwsService.ECS_AGENT);
+    interfaceEndpoint('EcsTelemetryEndpoint', ec2.InterfaceVpcEndpointAwsService.ECS_TELEMETRY);
+
+    const gpuTemplate = new ec2.LaunchTemplate(this, 'GpuLaunchTemplate', {
+      requireImdsv2: true,
+      httpPutResponseHopLimit: 1,
+      blockDevices: [{ deviceName: '/dev/xvda', volume: ec2.BlockDeviceVolume.ebs(200, { encrypted: true, kmsKey: key, volumeType: ec2.EbsDeviceVolumeType.GP3 }) }],
+    });
+    key.grantEncryptDecrypt(new iam.ArnPrincipal(`arn:aws:iam::${account}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling`));
+    key.addToResourcePolicy(new iam.PolicyStatement({
+      sid: 'AllowEc2EbsForGpuInstances', principals: [new iam.AnyPrincipal()],
+      actions: ['kms:Encrypt', 'kms:Decrypt', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:CreateGrant', 'kms:DescribeKey'],
+      resources: ['*'],
+      conditions: { StringEquals: { 'kms:ViaService': `ec2.${region}.amazonaws.com`, 'kms:CallerAccount': account } },
+    }));
+    const gpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, `GpuEnv${props.maxGpuVcpus}`, {
+      ...network,
+      instanceTypes: [new ec2.InstanceType('g6.xlarge'), new ec2.InstanceType('g6.2xlarge')],
+      useOptimalInstanceClasses: false,
+      images: [{ imageType: batch.EcsMachineImageType.ECS_AL2023_NVIDIA }],
+      allocationStrategy: batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,
+      minvCpus: 0,
+      maxvCpus: props.maxGpuVcpus,
+      launchTemplate: gpuTemplate,
+      updateToLatestImageVersion: true,
+    });
+    const gpuQueue = new batch.JobQueue(this, 'GpuQueue', { computeEnvironments: [{ computeEnvironment: gpuEnv, order: 1 }], priority: 10 });
+
+    const role = (id: string, description: string) =>
+      new iam.Role(this, id, { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'), description });
+    const trainOnly = ['exp/*/data/train_pool.npz', 'exp/*/data/val.npz', 'exp/*/data/condition_order.json'];
+    const toolsRole = role('ExpToolsRole', 'Trusted experiment tools: assemble data, project inputs, baselines, scoring, report');
+    dataBucket.grantRead(toolsRole, 'runs/*');
+    dataBucket.grantReadWrite(toolsRole, 'exp/*');
+    const nnRole = role('NnJobRole', 'NN training/inference: train/val data, test inputs only, own outputs');
+    [...trainOnly, 'exp/*/inputs/*', 'exp/*/nn/*'].forEach((p) => dataBucket.grantRead(nnRole, p));
+    dataBucket.grantPut(nnRole, 'exp/*/nn/*');
+    dataBucket.grantPut(nnRole, 'exp/*/pred/*');
+    const searchRole = role('AutoSimSearchRole', 'AutoSim search: train/val data only, own outputs, experiment Bedrock profiles');
+    trainOnly.forEach((p) => dataBucket.grantRead(searchRole, p));
+    dataBucket.grantPut(searchRole, 'exp/*/autosim/*');
+    [...bedrockStatements, ...experimentBedrock].forEach((statement) => searchRole.addToPolicy(statement));
+    const programRole = role('AutoSimProgramRole', 'Runs a selected AutoSim program on test inputs; no Bedrock, no truth');
+    ['exp/*/data/train_pool.npz', 'exp/*/data/condition_order.json', 'exp/*/inputs/*', 'exp/*/autosim/*'].forEach((p) => dataBucket.grantRead(programRole, p));
+    dataBucket.grantPut(programRole, 'exp/*/pred/*');
+
+    const expEnv = { DATA_BUCKET: dataBucket.bucketName, AWS_REGION: region };
+    const toolsJob = new batch.EcsJobDefinition(this, 'ExpToolsJobDef', {
+      container: new batch.EcsFargateContainerDefinition(this, 'ExpToolsContainer', {
+        ...common, image: ecs.ContainerImage.fromEcrRepository(toolsRepo, imageTag),
+        cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(150), jobRole: toolsRole,
+        environment: { ...expEnv, OMP_NUM_THREADS: '8' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'exp-tools' }),
+      }),
+      timeout: Duration.hours(8), retryAttempts: 2, propagateTags: true,
+    });
+    const nnJob = new batch.EcsJobDefinition(this, 'NnJobDef', {
+      container: new batch.EcsEc2ContainerDefinition(this, 'NnContainer', {
+        image: ecs.ContainerImage.fromEcrRepository(nnRepo, imageTag), executionRole, user: '1001',
+        cpu: 4, memory: Size.gibibytes(14), gpu: 1, jobRole: nnRole, environment: expEnv,
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'nn' }),
+      }),
+      timeout: Duration.hours(6), retryAttempts: 2, propagateTags: true,
+    });
+    const searchJob = new batch.EcsJobDefinition(this, 'AutoSimSearchJobDef', {
+      container: new batch.EcsFargateContainerDefinition(this, 'AutoSimSearchContainer', {
+        ...common, image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
+        cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(150), jobRole: searchRole,
+        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search' }),
+      }),
+      timeout: Duration.hours(16), retryAttempts: 1, propagateTags: true,
+    });
+    const programJob = new batch.EcsJobDefinition(this, 'AutoSimProgramJobDef', {
+      container: new batch.EcsFargateContainerDefinition(this, 'AutoSimProgramContainer', {
+        ...common, image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
+        cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(100), jobRole: programRole,
+        environment: { ...expEnv, JOB: 'predict', OMP_NUM_THREADS: '8' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-program' }),
+      }),
+      timeout: Duration.hours(4), retryAttempts: 1, propagateTags: true,
+    });
+    [toolsJob, searchJob, programJob].forEach((job) => job.node.addDependency(images));
+    nnJob.node.addDependency(nnImages);
+    new cdk.CfnOutput(this, 'OutExpToolsJobDef', { value: toolsJob.jobDefinitionArn });
+    new cdk.CfnOutput(this, 'OutNnJobDef', { value: nnJob.jobDefinitionArn });
+    new cdk.CfnOutput(this, 'OutAutoSimSearchJobDef', { value: searchJob.jobDefinitionArn });
+    new cdk.CfnOutput(this, 'OutAutoSimProgramJobDef', { value: programJob.jobDefinitionArn });
+    new cdk.CfnOutput(this, 'GpuQueueArn', { value: gpuQueue.jobQueueArn });
+    new cdk.CfnOutput(this, 'CpuQueueArn', { value: autosimQueue.jobQueueArn });
+    new cdk.CfnOutput(this, 'SpotQueueArn', { value: solverQueue.jobQueueArn });
+
     // ---------------------------------------------------------------- Orchestration (Step Functions)
     const defaults = new sfn.Pass(this, 'Defaults', {
       parameters: { scenarios: 48, seed: 17, iterations: 4, effort: 'high' },
@@ -412,6 +550,13 @@ export class AutoSimAeroStack extends cdk.Stack {
     ack(s3PrefixList, ['IAM5'], 'ec2:DescribePrefixLists has no resource-level scope.');
     for (const fn of [onEvent, isComplete]) ack(fn, ['IAM4', 'L1'], 'AWSLambdaBasicExecutionRole only writes the function log group; Python 3.14 is the newest GA runtime in this CDK version.');
     ack(provider, ['IAM4', 'IAM5', 'L1', 'SF1', 'SF2'], 'CDK provider framework (custom-resource waiter): CDK chooses its runtime and policies; it only invokes the two image-build functions.');
+    const prefixScoped = 'S3 access is limited to experiment prefixes (exp/*/data/train_pool|val|condition_order, inputs, own outputs); the experiment ID is chosen at run time.';
+    ack(searchRole, ['IAM5'], `${kmsGrant} ${prefixScoped} Bedrock model ARNs use the same profile-pinned pattern as the main search role.`);
+    ack(programRole, ['IAM5'], `${kmsGrant} ${prefixScoped}`);
+    ack(nnRole, ['IAM5'], `${kmsGrant} ${prefixScoped}`);
+    ack(toolsRole, ['IAM5'], `${kmsGrant} Trusted tools read runs/* and read/write exp/* (they assemble truth splits and score predictions).`);
+    ack(nnBuild, ['IAM5'], `${kmsGrant} CodeBuild report groups, its log group and the CDK asset bucket are CDK-generated scopes; ecr:GetAuthorizationToken has no resource scope.`);
+    ack(gpuEnv, ['IAM4'], 'AmazonEC2ContainerServiceforEC2Role is the AWS-managed policy the ECS agent on Batch container instances requires.');
     const sdkFunction = this.node.tryFindChild('AWS679f53fac002430cb0da5b7982bd2287');
     if (sdkFunction) ack(sdkFunction, ['IAM4', 'L1'], 'CDK AwsCustomResource singleton used once at deploy time for ec2:DescribePrefixLists.');
   }

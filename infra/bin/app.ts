@@ -16,6 +16,8 @@ const stack = new AutoSimAeroStack(app, 'AutoSimAeroStack', {
   bedrockInferenceProfileId: app.node.tryGetContext('bedrockInferenceProfileId') ?? 'global.anthropic.claude-opus-5-5',
   maxSolverVcpus: Number(app.node.tryGetContext('maxSolverVcpus') ?? 64),
   retainData: String(app.node.tryGetContext('retainData') ?? 'true') !== 'false',
+  experimentProfileIds: app.node.tryGetContext('experimentProfileIds') ?? [],
+  maxGpuVcpus: Number(app.node.tryGetContext('maxGpuVcpus') ?? 64),
 });
 
 cdk.Tags.of(stack).add('Project', projectName);

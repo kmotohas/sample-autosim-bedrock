@@ -27,6 +27,29 @@ def dispatch(env, client, root):
     out = root/'out'
     out.mkdir()
     target = location(env, 'OUT_URI')
+    if tool == 'assemble':
+        # SCENARIOS_URI: prefix with <split>/NNNN.npz from run_scenario_v2; OUT_URI: data prefix.
+        split = env['SPLIT']
+        bucket, prefix = location(env, 'SCENARIOS_URI')
+        raw = root/'raw'/split
+        raw.mkdir(parents=True)
+        for page in client.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=f'{prefix}/{split}/'):
+            for item in page.get('Contents', []):
+                name = PurePosixPath(item['Key']).name
+                if name.endswith('.npz') and name[:-4].isdigit():
+                    client.download_file(bucket, item['Key'], str(raw/name))
+        subprocess.run([sys.executable, '-m', 'cfd.assemble_v2', '--in-dir', str(root/'raw'), '--out-dir', str(out),
+                        '--split', split], check=True, cwd='/app/sim')
+        if split == 'train_pool':
+            import json
+            import numpy as np
+            with np.load(out/'train_pool.npz') as data:
+                ids = data['condition_id']
+            order = np.random.default_rng(0).permutation(np.argsort(ids))  # same rule as exp_nn/data.py subset()
+            (out/'condition_order.json').write_text(json.dumps(ids[order].tolist()))
+        for product in sorted(out.iterdir()):
+            client.upload_file(str(product), target[0], target[1]+'/'+product.name)
+        return
     if tool == 'make_inputs':
         path = out/'inputs.npz'
         run('make_inputs', '--truth', fetch('TRUTH_URI', 'truth.npz'), '--out', path)

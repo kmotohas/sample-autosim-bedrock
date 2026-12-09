@@ -16,13 +16,14 @@ def on_event(event, _context):
         return {"PhysicalResourceId": event.get("PhysicalResourceId", "image-build")}
     props = event["ResourceProperties"]
     build = codebuild.start_build(
-        projectName=os.environ["PROJECT_NAME"],
+        projectName=props.get("ProjectName", os.environ["PROJECT_NAME"]),
         idempotencyToken=event["RequestId"][:64],
         environmentVariablesOverride=[
             {"name": "IMAGE_TAG", "value": props["ImageTag"], "type": "PLAINTEXT"},
         ],
     )["build"]
-    return {"PhysicalResourceId": f"image-build-{props['ImageTag']}", "Data": {"BuildId": build["id"]}}
+    project = props.get("ProjectName", "main")
+    return {"PhysicalResourceId": f"image-build-{project}-{props['ImageTag']}", "Data": {"BuildId": build["id"]}}
 
 
 def is_complete(event, _context):

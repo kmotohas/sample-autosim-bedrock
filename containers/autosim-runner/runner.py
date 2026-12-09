@@ -162,6 +162,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if os.environ.get("JOB") == "predict":
+        from predict_job import main as run_predict
+        sys.exit(run_predict())
     if "AGENT" in os.environ:
         from runner_v2 import main as run_v2
         sys.exit(run_v2())

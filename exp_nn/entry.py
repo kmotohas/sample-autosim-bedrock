@@ -17,7 +17,28 @@ def prefix(name):
     return uri.netloc, uri.path.strip('/')
 
 
+def predict_main():
+    """MODE=predict: CHECKPOINT_URI, INPUTS_URI (s3 object <split>_inputs.npz), OUT_URI (object), RUN_LABEL."""
+    from predict import predict
+    client = boto3.client('s3')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bucket, key = prefix('CHECKPOINT_URI')
+        client.download_file(bucket, key, str(root / 'best.pt'))
+        bucket, key = prefix('INPUTS_URI')
+        name = key.rsplit('/', 1)[-1]
+        if not name.endswith('_inputs.npz'):
+            raise ValueError('INPUTS_URI must end with <split>_inputs.npz')
+        client.download_file(bucket, key, str(root / name))
+        path = predict(root / 'best.pt', root, name.removesuffix('_inputs.npz'), root / 'out',
+                       os.environ['RUN_LABEL'], 'cuda', 4)
+        bucket, key = prefix('OUT_URI')
+        client.upload_file(str(path), bucket, key)
+
+
 def main():
+    if os.environ.get('MODE') == 'predict':
+        return predict_main()
     source, source_key = prefix('DATA_URI')
     target, target_key = prefix('OUT_URI')
     client = boto3.client('s3')
