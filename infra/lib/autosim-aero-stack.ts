@@ -1,0 +1,404 @@
+import * as path from 'path';
+import * as cdk from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Size } from 'aws-cdk-lib';
+import * as batch from 'aws-cdk-lib/aws-batch';
+import * as codebuild from 'aws-cdk-lib/aws-codebuild';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as ecr from 'aws-cdk-lib/aws-ecr';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as s3assets from 'aws-cdk-lib/aws-s3-assets';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
+import * as cr from 'aws-cdk-lib/custom-resources';
+import { Construct } from 'constructs';
+
+export interface AutoSimAeroStackProps extends cdk.StackProps {
+  readonly projectName: string;
+  /** Bedrock inference profile used by Claude Code, e.g. global.anthropic.claude-opus-5-5 or jp.anthropic.claude-opus-5-5. */
+  readonly bedrockInferenceProfileId: string;
+  /** Upper bound of the Fargate Spot vCPUs used by the CFD sweep. */
+  readonly maxSolverVcpus: number;
+  /** Keep the data bucket and the encryption key when the stack is deleted. */
+  readonly retainData: boolean;
+}
+
+const REPO_ROOT = path.join(__dirname, '..', '..');
+
+export class AutoSimAeroStack extends cdk.Stack {
+  constructor(scope: Construct, id: string, props: AutoSimAeroStackProps) {
+    super(scope, id, props);
+    const { region, account } = this;
+    const name = props.projectName;
+    const dataRemoval = props.retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+
+    // ---------------------------------------------------------------- Encryption
+    const key = new kms.Key(this, 'DataKey', {
+      alias: `alias/${name}-data`,
+      description: `${name}: S3, ECR, CloudWatch Logs, Step Functions`,
+      enableKeyRotation: true,
+      removalPolicy: dataRemoval,
+    });
+    key.addToResourcePolicy(new iam.PolicyStatement({
+      sid: 'AllowCloudWatchLogsInThisAccount',
+      principals: [new iam.ServicePrincipal(`logs.${region}.amazonaws.com`)],
+      actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
+      resources: ['*'],
+      conditions: { ArnLike: { 'kms:EncryptionContext:aws:logs:arn': `arn:aws:logs:${region}:${account}:log-group:*` } },
+    }));
+    const logGroup = (id: string, logGroupName: string) => new logs.LogGroup(this, id, {
+      logGroupName,
+      encryptionKey: key,
+      retention: logs.RetentionDays.THREE_MONTHS,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
+    // ---------------------------------------------------------------- Storage
+    const accessLogs = new s3.Bucket(this, 'AccessLogBucket', {
+      encryption: s3.BucketEncryption.S3_MANAGED, // S3 server access logs cannot target SSE-KMS buckets
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      enforceSSL: true,
+      minimumTLSVersion: 1.2,
+      versioned: true,
+      lifecycleRules: [{ expiration: Duration.days(365), noncurrentVersionExpiration: Duration.days(30) }],
+      removalPolicy: dataRemoval,
+      autoDeleteObjects: !props.retainData,
+    });
+    const dataBucket = new s3.Bucket(this, 'DataBucket', {
+      encryption: s3.BucketEncryption.KMS,
+      encryptionKey: key,
+      bucketKeyEnabled: true,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      enforceSSL: true,
+      minimumTLSVersion: 1.2,
+      versioned: true,
+      serverAccessLogsBucket: accessLogs,
+      serverAccessLogsPrefix: 'data-bucket/',
+      lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(90), abortIncompleteMultipartUploadAfter: Duration.days(7) }],
+      removalPolicy: dataRemoval,
+      autoDeleteObjects: !props.retainData,
+    });
+
+    // ---------------------------------------------------------------- Network: isolated, no Internet path
+    const vpc = new ec2.Vpc(this, 'Vpc', {
+      ipAddresses: ec2.IpAddresses.cidr('10.40.0.0/16'),
+      maxAzs: 2,
+      natGateways: 0,
+      subnetConfiguration: [{ name: 'isolated', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 22 }],
+      flowLogs: {
+        all: { destination: ec2.FlowLogDestination.toCloudWatchLogs(logGroup('FlowLogs', `/${name}/vpc-flow-logs`)), trafficType: ec2.FlowLogTrafficType.ALL },
+      },
+    });
+    const isolated = { subnetType: ec2.SubnetType.PRIVATE_ISOLATED };
+    const endpointSg = new ec2.SecurityGroup(this, 'EndpointSg', { vpc, allowAllOutbound: false, description: 'Interface VPC endpoints: HTTPS from the VPC only' });
+    const workloadSg = new ec2.SecurityGroup(this, 'BatchWorkloadSg', { vpc, allowAllOutbound: false, description: 'Batch jobs: HTTPS to VPC endpoints and S3 only' });
+    endpointSg.addIngressRule(workloadSg, ec2.Port.tcp(443), 'HTTPS from Batch workloads only');
+
+    // Bedrock: the inference profile and the foundation models it routes to.
+    const profileId = props.bedrockInferenceProfileId;
+    const modelId = profileId.replace(/^(global|us|eu|apac|jp|au|ca|us-gov)\./, '');
+    const profileArn = `arn:aws:bedrock:${region}:${account}:inference-profile/${profileId}`;
+    const invokeActions = ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'];
+    const bedrockStatements = [
+      new iam.PolicyStatement({ sid: 'InvokeInferenceProfile', actions: [...invokeActions, 'bedrock:GetInferenceProfile'], resources: [profileArn] }),
+      new iam.PolicyStatement({
+        sid: 'InvokeRoutedRegionalModel', actions: invokeActions,
+        resources: [`arn:aws:bedrock:*::foundation-model/${modelId}`],
+        conditions: { StringLike: { 'bedrock:InferenceProfileArn': profileArn } },
+      }),
+      ...(profileId.startsWith('global.') ? [new iam.PolicyStatement({
+        sid: 'InvokeRoutedGlobalModel', actions: invokeActions,
+        resources: [`arn:aws:bedrock:::foundation-model/${modelId}`],
+        conditions: { StringLike: { 'bedrock:InferenceProfileArn': profileArn } },
+      })] : []),
+    ];
+
+    const s3Endpoint = vpc.addGatewayEndpoint('S3Endpoint', { service: ec2.GatewayVpcEndpointAwsService.S3, subnets: [isolated] });
+    s3Endpoint.addToPolicy(new iam.PolicyStatement({
+      sid: 'ProjectDataOnly', principals: [new iam.AnyPrincipal()],
+      actions: ['s3:GetObject', 's3:PutObject', 's3:ListBucket', 's3:AbortMultipartUpload', 's3:GetBucketLocation'],
+      resources: [dataBucket.bucketArn, dataBucket.arnForObjects('*')],
+    }));
+    s3Endpoint.addToPolicy(new iam.PolicyStatement({
+      sid: 'EcrImageLayers', principals: [new iam.AnyPrincipal()],
+      actions: ['s3:GetObject'], resources: [`arn:aws:s3:::prod-${region}-starport-layer-bucket/*`],
+    }));
+    const interfaceEndpoint = (id: string, service: ec2.InterfaceVpcEndpointAwsService) =>
+      vpc.addInterfaceEndpoint(id, { service, subnets: isolated, securityGroups: [endpointSg], privateDnsEnabled: true, open: false });
+    interfaceEndpoint('EcrApiEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR);
+    interfaceEndpoint('EcrDockerEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER);
+    interfaceEndpoint('LogsEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS);
+    const bedrockEndpoint = interfaceEndpoint('BedrockRuntimeEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME);
+    for (const statement of bedrockStatements) {
+      const forEndpoint = statement.copy({ principals: [new iam.AnyPrincipal()] });
+      bedrockEndpoint.addToPolicy(forEndpoint);
+    }
+
+    // Workloads may talk HTTPS to the endpoints and to S3 (gateway prefix list) only.
+    const s3PrefixList = new cr.AwsCustomResource(this, 'S3PrefixListLookup', {
+      onUpdate: {
+        service: 'EC2', action: 'describePrefixLists',
+        parameters: { Filters: [{ Name: 'prefix-list-name', Values: [`com.amazonaws.${region}.s3`] }] },
+        physicalResourceId: cr.PhysicalResourceId.of(`s3-prefix-list-${region}`),
+        outputPaths: ['PrefixLists.0.PrefixListId'],
+      },
+      policy: cr.AwsCustomResourcePolicy.fromStatements([new iam.PolicyStatement({ actions: ['ec2:DescribePrefixLists'], resources: ['*'] })]),
+      installLatestAwsSdk: false,
+    });
+    workloadSg.addEgressRule(endpointSg, ec2.Port.tcp(443), 'VPC interface endpoints');
+    workloadSg.addEgressRule(ec2.Peer.prefixList(s3PrefixList.getResponseField('PrefixLists.0.PrefixListId')), ec2.Port.tcp(443), 'S3 gateway endpoint');
+
+    // ---------------------------------------------------------------- Container images (built in CodeBuild, no local Docker needed)
+    const repository = (id: string, repositoryName: string) => new ecr.Repository(this, id, {
+      repositoryName,
+      imageScanOnPush: true,
+      imageTagMutability: ecr.TagMutability.IMMUTABLE,
+      encryption: ecr.RepositoryEncryption.KMS,
+      encryptionKey: key,
+      lifecycleRules: [{ maxImageCount: 10 }],
+      removalPolicy: RemovalPolicy.DESTROY,
+      emptyOnDelete: true,
+    });
+    const solverRepo = repository('SolverRepo', `${name}/cfd-solver`);
+    const runnerRepo = repository('RunnerRepo', `${name}/autosim-runner`);
+
+    const source = new s3assets.Asset(this, 'ContainerSource', {
+      path: REPO_ROOT,
+      exclude: ['*', '!sim', '!sim/**', '!containers', '!containers/**',
+        'sim/.venv', 'sim/.verify', 'sim/.pytest_cache', '**/__pycache__', '**/*.pyc'],
+    });
+    const imageTag = source.assetHash.slice(0, 24);
+    const buildLogs = logGroup('ImageBuildLogs', `/${name}/codebuild/images`);
+    const imageBuild = new codebuild.Project(this, 'ImageBuild', {
+      description: 'Builds the CFD solver and AutoSim runner images for linux/arm64',
+      source: codebuild.Source.s3({ bucket: source.bucket, path: source.s3ObjectKey }),
+      environment: {
+        buildImage: codebuild.LinuxArmBuildImage.AMAZON_LINUX_2023_STANDARD_3_0,
+        computeType: codebuild.ComputeType.LARGE,
+        privileged: true, // required by docker build; the build runs outside the workload VPC
+      },
+      encryptionKey: key,
+      timeout: Duration.minutes(45),
+      logging: { cloudWatch: { logGroup: buildLogs } },
+      environmentVariables: {
+        REGISTRY: { value: `${account}.dkr.ecr.${region}.amazonaws.com` },
+        SOLVER_REPO: { value: solverRepo.repositoryName },
+        RUNNER_REPO: { value: runnerRepo.repositoryName },
+      },
+      buildSpec: codebuild.BuildSpec.fromObject({
+        version: '0.2',
+        phases: {
+          pre_build: { commands: ['aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"'] },
+          build: {
+            commands: [
+              'set -eu',
+              'build() { repo="$1"; dockerfile="$2"; '
+                + 'if aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then echo "exists: $repo:$IMAGE_TAG"; return; fi; '
+                + 'docker build --pull -f "$dockerfile" -t "$REGISTRY/$repo:$IMAGE_TAG" . && docker push "$REGISTRY/$repo:$IMAGE_TAG"; }',
+              'build "$SOLVER_REPO" containers/cfd-solver/Dockerfile',
+              'build "$RUNNER_REPO" containers/autosim-runner/Dockerfile',
+            ],
+          },
+        },
+      }),
+    });
+    solverRepo.grantPullPush(imageBuild);
+    runnerRepo.grantPullPush(imageBuild);
+    source.grantRead(imageBuild);
+
+    const handlerProps = {
+      runtime: lambda.Runtime.PYTHON_3_14,
+      architecture: lambda.Architecture.ARM_64,
+      handler: 'index.on_event',
+      code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'image_build')),
+      timeout: Duration.minutes(1),
+      environment: { PROJECT_NAME: imageBuild.projectName },
+    };
+    const onEvent = new lambda.Function(this, 'ImageBuildStart', { ...handlerProps, logGroup: logGroup('ImageBuildStartLogs', `/${name}/lambda/image-build-start`) });
+    const isComplete = new lambda.Function(this, 'ImageBuildPoll', { ...handlerProps, handler: 'index.is_complete', logGroup: logGroup('ImageBuildPollLogs', `/${name}/lambda/image-build-poll`) });
+    onEvent.addToRolePolicy(new iam.PolicyStatement({ actions: ['codebuild:StartBuild'], resources: [imageBuild.projectArn] }));
+    isComplete.addToRolePolicy(new iam.PolicyStatement({ actions: ['codebuild:BatchGetBuilds'], resources: [imageBuild.projectArn] }));
+    const provider = new cr.Provider(this, 'ImageBuildProvider', {
+      onEventHandler: onEvent,
+      isCompleteHandler: isComplete,
+      queryInterval: Duration.seconds(30),
+      totalTimeout: Duration.minutes(50),
+      logGroup: logGroup('ImageBuildProviderLogs', `/${name}/lambda/image-build-provider`),
+    });
+    const images = new cdk.CustomResource(this, 'Images', { serviceToken: provider.serviceToken, properties: { ImageTag: imageTag } });
+
+    // ---------------------------------------------------------------- AWS Batch (Fargate, arm64)
+    const jobLogs = logGroup('BatchJobLogs', `/${name}/batch`);
+    const executionRole = new iam.Role(this, 'BatchExecutionRole', {
+      assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
+      description: 'Pulls images from ECR and writes container logs',
+    });
+    solverRepo.grantPull(executionRole);
+    runnerRepo.grantPull(executionRole);
+    key.grantDecrypt(executionRole);
+    jobLogs.grantWrite(executionRole);
+
+    const solverRole = new iam.Role(this, 'SolverJobRole', {
+      assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
+      description: 'CFD solver: writes scenario results to runs/*/scenarios/ only',
+    });
+    dataBucket.grantPut(solverRole, 'runs/*/scenarios/*');
+
+    const runnerRole = new iam.Role(this, 'AutoSimJobRole', {
+      assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
+      description: 'AutoSim + Claude Code: reads scenarios, writes dataset and results, invokes one Bedrock inference profile',
+    });
+    dataBucket.grantRead(runnerRole, 'runs/*');
+    dataBucket.grantPut(runnerRole, 'runs/*/dataset/*');
+    dataBucket.grantPut(runnerRole, 'runs/*/autosim/*');
+    bedrockStatements.forEach((statement) => runnerRole.addToPolicy(statement));
+
+    const network = { vpc, vpcSubnets: isolated, securityGroups: [workloadSg] };
+    const spotEnv = new batch.FargateComputeEnvironment(this, 'SolverSpotEnv', { ...network, spot: true, maxvCpus: props.maxSolverVcpus });
+    const onDemandEnv = new batch.FargateComputeEnvironment(this, 'AutoSimEnv', { ...network, spot: false, maxvCpus: 16 });
+    const solverQueue = new batch.JobQueue(this, 'SolverQueue', { computeEnvironments: [{ computeEnvironment: spotEnv, order: 1 }], priority: 10 });
+    const autosimQueue = new batch.JobQueue(this, 'AutoSimQueue', { computeEnvironments: [{ computeEnvironment: onDemandEnv, order: 1 }], priority: 10 });
+
+    const common = {
+      executionRole,
+      fargateCpuArchitecture: ecs.CpuArchitecture.ARM64,
+      fargateOperatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      fargatePlatformVersion: ecs.FargatePlatformVersion.LATEST,
+      assignPublicIp: false,
+      user: '1001',
+    };
+    const solverJob = new batch.EcsJobDefinition(this, 'SolverJobDef', {
+      container: new batch.EcsFargateContainerDefinition(this, 'SolverContainer', {
+        ...common,
+        image: ecs.ContainerImage.fromEcrRepository(solverRepo, imageTag),
+        cpu: 2,
+        memory: Size.gibibytes(4),
+        jobRole: solverRole,
+        environment: { DATA_BUCKET: dataBucket.bucketName, OMP_NUM_THREADS: '2' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'cfd-solver' }),
+      }),
+      timeout: Duration.minutes(30),
+      retryAttempts: 3,
+      retryStrategies: [
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.SPOT_INSTANCE_RECLAIMED),
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.CANNOT_PULL_CONTAINER),
+        batch.RetryStrategy.of(batch.Action.EXIT, batch.Reason.custom({ onExitCode: '*' })),
+      ],
+      propagateTags: true,
+    });
+    const runnerJob = new batch.EcsJobDefinition(this, 'AutoSimJobDef', {
+      container: new batch.EcsFargateContainerDefinition(this, 'AutoSimContainer', {
+        ...common,
+        image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
+        cpu: 8,
+        memory: Size.gibibytes(16),
+        ephemeralStorageSize: Size.gibibytes(60),
+        jobRole: runnerRole,
+        environment: {
+          DATA_BUCKET: dataBucket.bucketName,
+          BEDROCK_MODEL_ID: profileId,
+          AWS_REGION: region,
+          AUTOSIM_EVAL_CONCURRENCY: '6',
+        },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim' }),
+      }),
+      timeout: Duration.hours(12),
+      retryAttempts: 1,
+      propagateTags: true,
+    });
+    solverJob.node.addDependency(images);
+    runnerJob.node.addDependency(images);
+
+    // ---------------------------------------------------------------- Orchestration (Step Functions)
+    const defaults = new sfn.Pass(this, 'Defaults', {
+      parameters: { scenarios: 48, seed: '17', iterations: '4', effort: 'high' },
+      resultPath: '$.defaults',
+    });
+    const merge = new sfn.Pass(this, 'MergeInput', {
+      parameters: { 'config.$': 'States.JsonMerge($.defaults, $$.Execution.Input, false)' },
+    });
+    const sweep = new tasks.BatchSubmitJob(this, 'CfdSweep', {
+      jobName: 'cfd-sweep',
+      jobQueueArn: solverQueue.jobQueueArn,
+      jobDefinitionArn: solverJob.jobDefinitionArn,
+      arraySize: sfn.JsonPath.numberAt('$.config.scenarios'),
+      containerOverrides: {
+        environment: {
+          RUN_ID: sfn.JsonPath.stringAt('$$.Execution.Name'),
+          N_SCENARIOS: sfn.JsonPath.format('{}', sfn.JsonPath.stringAt('$.config.scenarios')),
+          SEED: sfn.JsonPath.stringAt('$.config.seed'),
+        },
+      },
+      resultPath: sfn.JsonPath.DISCARD,
+      taskTimeout: sfn.Timeout.duration(Duration.hours(2)),
+    });
+    const search = new tasks.BatchSubmitJob(this, 'AutoSimSearch', {
+      jobName: 'autosim-search',
+      jobQueueArn: autosimQueue.jobQueueArn,
+      jobDefinitionArn: runnerJob.jobDefinitionArn,
+      containerOverrides: {
+        environment: {
+          RUN_ID: sfn.JsonPath.stringAt('$$.Execution.Name'),
+          AUTOSIM_ITERATIONS: sfn.JsonPath.stringAt('$.config.iterations'),
+          AGENT_EFFORT: sfn.JsonPath.stringAt('$.config.effort'),
+        },
+      },
+      resultPath: sfn.JsonPath.DISCARD,
+      taskTimeout: sfn.Timeout.duration(Duration.hours(13)),
+    });
+    const failed = new sfn.Fail(this, 'PipelineFailed', { cause: 'A Batch job failed; see the job log in CloudWatch' });
+    const invalid = new sfn.Fail(this, 'InvalidInput', { cause: 'scenarios must be 5..512, effort low|medium|high|xhigh' });
+    const done = new sfn.Pass(this, 'Results', {
+      parameters: {
+        'runId.$': '$$.Execution.Name',
+        'results.$': `States.Format('s3://${dataBucket.bucketName}/runs/{}/autosim/', $$.Execution.Name)`,
+      },
+    });
+    sweep.addCatch(failed);
+    search.addCatch(failed);
+    const validate = new sfn.Choice(this, 'ValidateInput')
+      .when(sfn.Condition.and(
+        sfn.Condition.isNumeric('$.config.scenarios'),
+        sfn.Condition.numberGreaterThanEquals('$.config.scenarios', 5),
+        sfn.Condition.numberLessThanEquals('$.config.scenarios', 512),
+        sfn.Condition.or(...['low', 'medium', 'high', 'xhigh'].map((e) => sfn.Condition.stringEquals('$.config.effort', e))),
+      ), sweep.next(search).next(done))
+      .otherwise(invalid);
+    const pipeline = new sfn.StateMachine(this, 'Pipeline', {
+      stateMachineName: `${name}-pipeline`,
+      definitionBody: sfn.DefinitionBody.fromChainable(defaults.next(merge).next(validate)),
+      timeout: Duration.hours(16),
+      tracingEnabled: true,
+      logs: { destination: logGroup('PipelineLogs', `/aws/vendedlogs/states/${name}-pipeline`), level: sfn.LogLevel.ALL, includeExecutionData: true },
+      encryptionConfiguration: new sfn.CustomerManagedEncryptionConfiguration(key),
+    });
+
+    // ---------------------------------------------------------------- Outputs
+    new cdk.CfnOutput(this, 'StateMachineArn', { value: pipeline.stateMachineArn });
+    new cdk.CfnOutput(this, 'DataBucketName', { value: dataBucket.bucketName });
+    new cdk.CfnOutput(this, 'BedrockInferenceProfile', { value: profileArn });
+    new cdk.CfnOutput(this, 'ImageTag', { value: imageTag });
+    new cdk.CfnOutput(this, 'BatchLogGroup', { value: jobLogs.logGroupName });
+
+    // ---------------------------------------------------------------- cdk-nag: accepted findings, scoped to the construct, with the reason
+    const ack = (scope: Construct, ids: string[], reason: string) =>
+      ids.forEach((rule) => cdk.Validations.of(scope).acknowledge({ id: `AwsSolutions-${rule}`, reason }));
+    const kmsGrant = 'KMS data-key actions (GenerateDataKey*, ReEncrypt*) come from CDK grants and are limited to the project CMK.';
+    ack(solverRole, ['IAM5'], `${kmsGrant} S3 writes are limited to runs/*/scenarios/*; the run ID is chosen at execution time.`);
+    ack(runnerRole, ['IAM5'], `${kmsGrant} S3 is limited to runs/* (read) and runs/*/dataset|autosim/* (write). Bedrock foundation-model ARNs use a region wildcard because the cross-Region inference profile routes to any Region; the bedrock:InferenceProfileArn condition pins them to one profile.`);
+    ack(executionRole, ['IAM5'], 'ecr:GetAuthorizationToken has no resource-level scope.');
+    ack(imageBuild, ['IAM5'], `${kmsGrant} CodeBuild report groups, its log group and the CDK asset bucket are CDK-generated scopes; ecr:GetAuthorizationToken has no resource scope.`);
+    ack(pipeline, ['IAM5'], 'Step Functions .sync for Batch needs batch:DescribeJobs/TerminateJob (no resource scope) and the EventBridge managed rule; job definitions are referenced by revision.');
+    ack(s3PrefixList, ['IAM5'], 'ec2:DescribePrefixLists has no resource-level scope.');
+    for (const fn of [onEvent, isComplete]) ack(fn, ['IAM4', 'L1'], 'AWSLambdaBasicExecutionRole only writes the function log group; Python 3.14 is the newest GA runtime in this CDK version.');
+    ack(provider, ['IAM4', 'IAM5', 'L1', 'SF1', 'SF2'], 'CDK provider framework (custom-resource waiter): CDK chooses its runtime and policies; it only invokes the two image-build functions.');
+    const sdkFunction = this.node.tryFindChild('AWS679f53fac002430cb0da5b7982bd2287');
+    if (sdkFunction) ack(sdkFunction, ['IAM4', 'L1'], 'CDK AwsCustomResource singleton used once at deploy time for ec2:DescribePrefixLists.');
+  }
+}
