@@ -4,7 +4,7 @@
   "context": {
     "bedrockInferenceProfileId": "global.anthropic.claude-opus-5-5",
     "projectName": "autosim-aero",
-    "maxSolverVcpus": 64,
+    "maxSolverVcpus": 256,
     "retainData": true,
     "@aws-cdk/aws-iam:minimizePolicies": true,
     "@aws-cdk/core:checkSecretUsage": true,

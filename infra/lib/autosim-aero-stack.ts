@@ -174,7 +174,8 @@ export class AutoSimAeroStack extends cdk.Stack {
 
     const source = new s3assets.Asset(this, 'ContainerSource', {
       path: REPO_ROOT,
-      exclude: ['*', '!sim', '!sim/**', '!containers', '!containers/**',
+      exclude: ['*', '!sim', '!sim/**', '!containers', '!containers/**', '!exp', '!exp/**', '!exp_nn', '!exp_nn/**',
+        '!exp_autosim', '!exp_autosim/**', '**/.venv', '**/.pytest_cache',
         'sim/.venv', 'sim/.verify', 'sim/.pytest_cache', '**/__pycache__', '**/*.pyc'],
     });
     const imageTag = source.assetHash.slice(0, 24);
@@ -253,8 +254,9 @@ export class AutoSimAeroStack extends cdk.Stack {
     bedrockStatements.forEach((statement) => runnerRole.addToPolicy(statement));
 
     const network = { vpc, vpcSubnets: isolated, securityGroups: [workloadSg] };
-    const spotEnv = new batch.FargateComputeEnvironment(this, 'SolverSpotEnv', { ...network, spot: true, maxvCpus: props.maxSolverVcpus });
-    const onDemandEnv = new batch.FargateComputeEnvironment(this, 'AutoSimEnv', { ...network, spot: false, maxvCpus: 16 });
+    // Fargate CE limits cannot be updated in place: a new logical ID replaces the CE when they change.
+    const spotEnv = new batch.FargateComputeEnvironment(this, `SolverSpotEnv${props.maxSolverVcpus}`, { ...network, spot: true, maxvCpus: props.maxSolverVcpus });
+    const onDemandEnv = new batch.FargateComputeEnvironment(this, 'AutoSimEnv256', { ...network, spot: false, maxvCpus: 256 });
     const solverQueue = new batch.JobQueue(this, 'SolverQueue', { computeEnvironments: [{ computeEnvironment: spotEnv, order: 1 }], priority: 10 });
     const autosimQueue = new batch.JobQueue(this, 'AutoSimQueue', { computeEnvironments: [{ computeEnvironment: onDemandEnv, order: 1 }], priority: 10 });
 
