@@ -32,6 +32,9 @@ def equilibrium(rho, ux, uy):
 
 
 class Tunnel:
+    speed = SPEED
+    height = HEIGHT
+
     def __init__(self, params):
         self.solid = geometry(params)
         self.relaxation = 1 / (0.5 + 3*SPEED*LENGTH/params['reynolds_number'])
@@ -61,7 +64,7 @@ class Tunnel:
         for direction, (dx, dy) in enumerate(zip(CX, CY)):
             self.f[direction] = np.roll(post[direction], (dy, dx), (0, 1))
             if dy == 1:
-                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*SPEED
+                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*self.speed
             if dy == -1:
                 reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==1)
                 self.f[direction, -1] = np.roll(post[reflected, -1], dx)
@@ -71,8 +74,11 @@ class Tunnel:
             exchange = 2*incident.sum(dtype=np.float64)
             drag += CX[direction]*exchange
             lift += CY[direction]*exchange
+        self.boundaries()
+        self.f[:, self.solid] = WEIGHTS[:, 0]
+        scale = 0.5*self.speed**2*self.height
+        return drag/scale, lift/scale
+
+    def boundaries(self):
         self.f[:, :, 0] = self.inlet[:, :, 0]
         self.f[:, :, -1] = self.f[:, :, -2]
-        self.f[:, self.solid] = WEIGHTS[:, 0]
-        scale = 0.5*SPEED**2*HEIGHT
-        return drag/scale, lift/scale

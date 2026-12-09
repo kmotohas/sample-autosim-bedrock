@@ -1,0 +1,63 @@
+"""Array order: six corners × two inlet speeds × five configurations (60 jobs)."""
+
+import argparse
+import os
+from itertools import product
+from pathlib import Path
+from time import perf_counter
+import numpy as np
+
+from cfd.run_scenario_v2 import generate
+from cfd.solver_v2 import Grid, PhysicalTunnel
+
+CORNERS = [corner for corner in product((10., 50.), (0., 40.), (.10, .25))
+           if corner not in {(10., 40., .10), (50., 0., .25)}]
+CONFIGS = [(1.5, 1., 1.), (2., 1., 1.), (3., 1., 1.), (2., 1.5, 1.), (2., 1., 1.5)]
+CASES = list(product(range(len(CORNERS)), (.054, .03), CONFIGS))
+
+
+def params(corner):
+    speed, angle, clearance = CORNERS[corner]
+    return dict(inflow_speed=speed, slant_angle=angle, ground_clearance=clearance,
+                reynolds_number=20*speed, condition_id=corner)
+
+
+def benchmark():
+    for resolution, inlet in product((1.5, 2., 3.), (.054, .03)):
+        grid = Grid(resolution, inlet)
+        tunnel = PhysicalTunnel(params(0), grid)
+        for _ in range(10):
+            tunnel.step()
+        runs = []
+        for _ in range(3):
+            start = perf_counter()
+            for _ in range(50):
+                tunnel.step()
+            runs.append((perf_counter()-start)/50)
+        cost = np.median(runs)
+        warmup = (10*grid.shape[1]+9/.2*tunnel.height)/inlet
+        print(f'{grid.shape[::-1]} Ulat={inlet}: {1000*cost:.3f} ms/step; '
+              f'pilot={(warmup+30/.05*tunnel.height/inlet)*cost/3600:.3f} h; '
+              f'production={(warmup+160*.3*tunnel.height/inlet)*cost/3600:.3f} h', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--index', type=int, default=os.getenv('AWS_BATCH_JOB_ARRAY_INDEX'))
+    parser.add_argument('--out-dir', type=Path)
+    parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--bench', action='store_true')
+    parser.add_argument('--min-st', type=float, default=.05)
+    parser.add_argument('--cadence', type=float, default=.3)
+    args = parser.parse_args()
+    if args.bench:
+        benchmark()
+    else:
+        if args.index is None or not 0 <= args.index < len(CASES) or args.out_dir is None:
+            parser.error('supply --out-dir and index in [0,59]')
+        corner, inlet, (resolution, height, outlet) = CASES[args.index]
+        data = generate(params(corner), Grid(resolution, inlet, height, outlet),
+                        frames=16 if args.smoke else 160, cadence=args.cadence, pilot=True,
+                        smoke=args.smoke, min_st=args.min_st)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(args.out_dir/f'case-{args.index:02d}.npz', **data, case_index=args.index)
