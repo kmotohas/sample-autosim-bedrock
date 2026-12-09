@@ -1,0 +1,10 @@
+{
+  "schema": "autosim-problem/1",
+  "id": "periodic_tracer",
+  "description": "Passive tracer in a periodic channel of length 1 m on 64 uniform cells. All trajectories share the same constant transport coefficients. Initial plume location, amplitude and width vary.",
+  "fields": {"concentration": {"unit": "kg/m3"}},
+  "dt": 0.01,
+  "windows": {"input": 4, "horizon": 20, "perTrajectory": "first"},
+  "split": {"rule": "trajectory", "seed": 17, "fractions": {"val": 0.2, "test": 0.2}},
+  "goal": {"question": "Predict concentration for the next 20 steps.", "hypothesis": "Transport and spreading are local and conserve total mass.", "criteria": ["Reduce RMSE relative to persistence."]}
+}
