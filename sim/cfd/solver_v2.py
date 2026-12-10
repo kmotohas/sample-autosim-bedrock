@@ -53,13 +53,14 @@ def geometry(params, grid):
 
 
 class PhysicalTunnel(Tunnel):
-    def __init__(self, params, grid):
+    def __init__(self, params, grid, *, core_mask=None, viscous_length=LENGTH):
         self.grid, self.speed, self.height = grid, grid.speed, HEIGHT/grid.dx
         self.smagorinsky = grid.smagorinsky
         self.pad = round(grid.sponge_heights*self.height)
         self.core = slice(self.pad, self.pad+grid.shape[1])
-        self.solid = np.pad(geometry(params, grid), ((0, 0), (self.pad, self.pad)))
-        self.relaxation = 1 / (.5 + 3*self.speed*LENGTH/grid.dx/params['reynolds_number'])
+        self.solid = np.pad(geometry(params, grid) if core_mask is None else core_mask,
+                            ((0, 0), (self.pad, self.pad)))
+        self.relaxation = 1 / (.5 + 3*self.speed*viscous_length/grid.dx/params['reynolds_number'])
         self.rho = np.ones(self.solid.shape, np.float32)
         self.steps = 0
         self.ramp_steps = round(grid.ramp_times*self.height/self.speed)
@@ -85,6 +86,11 @@ class PhysicalTunnel(Tunnel):
     def face_flux(self, col):
         """Right-going minus left-going streamed mass across the left face of col."""
         east, west = self.f[:, :, col], self.f[:, :, col-1]
+        if getattr(self, 'slip_floor', False):
+            return east[[1, 5, 8]].sum(dtype='d') - west[[3, 6, 7]].sum(dtype='d')
+        if getattr(self, 'fixed_walls', False):
+            return (east[[1, 5, 8]].sum(dtype='d') - east[5, 0] - east[8, -1]
+                    - west[[3, 6, 7]].sum(dtype='d') + west[6, 0] + west[7, -1])
         return (east[[1, 5, 8]].sum(dtype='d') - east[5, 0]
                 - west[[3, 6, 7]].sum(dtype='d') + west[6, 0])
 
@@ -94,14 +100,13 @@ class PhysicalTunnel(Tunnel):
             self.flux_in += self.face_flux(self.core.start)
             self.flux_out += self.face_flux(self.core.stop)
             super().boundaries()
-            target = self.inlet if self.steps >= self.ramp_steps else equilibrium(1., self.drive, 0.)
+            target = self.inlet if self.steps >= self.ramp_steps else equilibrium(1., self.inlet_speed, 0.)
             for slab, strength in ((self.f[:, :, :self.pad], self.damping[::-1]),
                                    (self.f[:, :, -self.pad:], self.damping)):
                 slab += strength*(target-slab)
             return
         left, right = self.f[:, :, 0], self.f[:, :, -1]
-        seam = (left[[1, 5, 8]].sum(dtype='d') - left[5, 0]
-                - right[[3, 6, 7]].sum(dtype='d') + right[6, 0])
+        seam = self.face_flux(0)
         left_before, right_before = left.sum(dtype='d'), right.sum(dtype='d')
         super().boundaries()
         self.flux_in += seam + left.sum(dtype='d') - left_before
