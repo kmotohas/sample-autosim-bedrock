@@ -39,6 +39,10 @@ class Tunnel:
     def drive(self):
         return self.speed
 
+    @property
+    def inlet_speed(self):
+        return self.drive
+
     def __init__(self, params):
         self.solid = geometry(params)
         self.relaxation = 1 / (0.5 + 3*SPEED*LENGTH/params['reynolds_number'])
@@ -68,15 +72,27 @@ class Tunnel:
             stress = np.sqrt(2*(pxx**2 + pyy**2 + 2*pxy**2))
             tau = 1/omega
             omega = 2/(tau + np.sqrt(tau**2 + 18*self.smagorinsky**2*stress/rho))
-        post = local_eq + (4.5*(1-omega))*WEIGHTS*(QXX*pxx + QYY*pyy + 2*QXY*pxy)
+        if getattr(self, 'collision', 'regularized') == 'bgk':
+            post = local_eq + (1-omega)*noneq
+        else:
+            post = local_eq + (4.5*(1-omega))*WEIGHTS*(QXX*pxx + QYY*pyy + 2*QXY*pxy)
         drag = lift = 0.
         for direction, (dx, dy) in enumerate(zip(CX, CY)):
             self.f[direction] = np.roll(post[direction], (dy, dx), (0, 1))
             if dy == 1:
-                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*self.drive
+                if getattr(self, 'fixed_walls', False):
+                    self.f[direction, 0] = post[OPP[direction], 0]
+                elif getattr(self, 'slip_floor', False):
+                    reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==-1)
+                    self.f[direction, 0] = np.roll(post[reflected, 0], dx)
+                else:
+                    self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*self.drive
             if dy == -1:
-                reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==1)
-                self.f[direction, -1] = np.roll(post[reflected, -1], dx)
+                if getattr(self, 'fixed_walls', False):
+                    self.f[direction, -1] = post[OPP[direction], -1]
+                else:
+                    reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==1)
+                    self.f[direction, -1] = np.roll(post[reflected, -1], dx)
         for direction, (rows, cols) in enumerate(self.links[1:], 1):
             incident = post[direction, rows, cols]
             self.f[OPP[direction], rows, cols] = incident
@@ -98,14 +114,16 @@ class Tunnel:
         """
         inner, outer = self._column_moments(1), self._column_moments(-2)
         rho_in = inner[0]
-        self.f[:, :, 0] = (equilibrium(rho_in, self.drive, 0.)[:, :, 0]
+        inlet_speed = self.inlet_speed
+        self.f[:, :, 0] = (equilibrium(rho_in, inlet_speed, 0.)[:, :, 0]
                            + self.f[:, :, 1] - equilibrium(*inner)[:, :, 0])
         self.f[:, :, -1] = (equilibrium(1., outer[1], outer[2])[:, :, 0]
                             + self.f[:, :, -2] - equilibrium(*outer)[:, :, 0])
         # Corners where the inlet meets the moving road and the ceiling: equilibrium only.
         # The non-equilibrium part copied there from a wall-adjacent cell destabilises high-Re runs.
         for row in (0, -1):
-            self.f[:, row, 0] = equilibrium(rho_in[row], self.drive, 0.)[:, 0, 0]
+            speed = inlet_speed if np.ndim(inlet_speed) == 0 else inlet_speed[row]
+            self.f[:, row, 0] = equilibrium(rho_in[row], speed, 0.)[:, 0, 0]
 
     def _column_moments(self, col):
         pop = self.f[:, :, col:col + 1] if col >= 0 else self.f[:, :, col:col + 1 or None]
