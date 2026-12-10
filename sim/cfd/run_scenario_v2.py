@@ -60,12 +60,15 @@ def generate(params, grid=Grid(), frames=160, cadence=.3, max_blocks=24,
             samples.setdefault(key, []).append(value)
     data = {key: np.asarray(values) for key, values in samples.items()}
     signals = np.column_stack([data['cl'], data['probes']])
-    return dict(**params, **data, solid_mask=tunnel.solid.astype('f'), dt=interval*HEIGHT/speed,
+    return dict(**params, **data, solid_mask=tunnel.solid[:, tunnel.core].astype('f'), dt=interval*HEIGHT/speed,
                 flow_class=np.array(classify(signals, interval), dtype='<U10'), interval=interval,
                 stationary=stable, stationarity_version=2, warmup_steps=warmup, stationarity_samples=len(history), stride=stride,
                 initial_mass=initial['mass'], initial_flux_in=initial['flux_in'],
-                initial_flux_out=initial['flux_out'], flux_version=2, dx=grid.dx,
-                lattice_speed=grid.speed, smagorinsky=grid.smagorinsky, smoke=smoke)
+                initial_flux_out=initial['flux_out'], flux_version=3, dx=grid.dx,
+                lattice_speed=grid.speed, smagorinsky=grid.smagorinsky, smoke=smoke,
+                solver_version=grid.solver_version, resolution=grid.resolution, height_factor=grid.height_factor,
+                outlet_factor=grid.outlet_factor, sponge_cells=tunnel.pad, ramp_times=grid.ramp_times,
+                sponge_heights=grid.sponge_heights, min_st=min_st, cadence=cadence)
 
 
 def main():
@@ -77,7 +80,7 @@ def main():
     parser.add_argument('--cadence', type=float, default=.3)
     parser.add_argument('--max-blocks', type=int, default=24)
     parser.add_argument('--resolution', type=float, default=2.)
-    parser.add_argument('--lattice-speed', type=float, default=.054)
+    parser.add_argument('--lattice-speed', type=float, default=Grid().speed)
     parser.add_argument('--re-per-speed', type=float, default=20.)
     args = parser.parse_args()
     if args.index is None or not 0 <= args.index < SIZES[args.split]:

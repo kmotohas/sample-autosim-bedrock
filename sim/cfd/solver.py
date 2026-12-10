@@ -35,6 +35,10 @@ class Tunnel:
     speed = SPEED
     height = HEIGHT
 
+    @property
+    def drive(self):
+        return self.speed
+
     def __init__(self, params):
         self.solid = geometry(params)
         self.relaxation = 1 / (0.5 + 3*SPEED*LENGTH/params['reynolds_number'])
@@ -69,7 +73,7 @@ class Tunnel:
         for direction, (dx, dy) in enumerate(zip(CX, CY)):
             self.f[direction] = np.roll(post[direction], (dy, dx), (0, 1))
             if dy == 1:
-                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*self.speed
+                self.f[direction, 0] = post[OPP[direction], 0] + 6*WEIGHTS[direction,0,0]*rho[0]*dx*self.drive
             if dy == -1:
                 reflected = next(idx for idx in range(9) if CX[idx]==dx and CY[idx]==1)
                 self.f[direction, -1] = np.roll(post[reflected, -1], dx)
@@ -94,14 +98,14 @@ class Tunnel:
         """
         inner, outer = self._column_moments(1), self._column_moments(-2)
         rho_in = inner[0]
-        self.f[:, :, 0] = (equilibrium(rho_in, self.speed, 0.)[:, :, 0]
+        self.f[:, :, 0] = (equilibrium(rho_in, self.drive, 0.)[:, :, 0]
                            + self.f[:, :, 1] - equilibrium(*inner)[:, :, 0])
         self.f[:, :, -1] = (equilibrium(1., outer[1], outer[2])[:, :, 0]
                             + self.f[:, :, -2] - equilibrium(*outer)[:, :, 0])
         # Corners where the inlet meets the moving road and the ceiling: equilibrium only.
         # The non-equilibrium part copied there from a wall-adjacent cell destabilises high-Re runs.
         for row in (0, -1):
-            self.f[:, row, 0] = equilibrium(rho_in[row], self.speed, 0.)[:, 0, 0]
+            self.f[:, row, 0] = equilibrium(rho_in[row], self.drive, 0.)[:, 0, 0]
 
     def _column_moments(self, col):
         pop = self.f[:, :, col:col + 1] if col >= 0 else self.f[:, :, col:col + 1 or None]

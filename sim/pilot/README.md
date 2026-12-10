@@ -13,14 +13,15 @@ taskset -c 0,1 uv run python -m pilot.run_pilot --index 0 --smoke --out-dir .ver
 uv run python -m pilot.analyze --in-dir .verify/smoke --out-dir .verify/smoke-report
 ```
 
-Batch: submit **60 array children** numbered 0–59 with the following container
-command, mounting `/results` as a shared persistent output directory. Alternatively
-pass one explicit `--index N`. Run the second command once, after collecting all
-60 archives. No AWS provisioning or submission is performed by these modules.
+Batch: use the rebuilt solver image, `MODE=pilot`, a fresh `RUN_ID`, 30 array
+children (0–29), and no `CASE_LIST`. The image entry point uploads the result of
+each child. See [the audit](AUDIT.md) for submission resources and timeout. For
+a local/shared filesystem the equivalent commands are below; use `--index N`
+if the array index environment variable is absent.
 
 ```
-uv run python -m pilot.run_pilot --out-dir /results/pilot
-uv run python -m pilot.analyze --in-dir /results/pilot --out-dir /results/report
+uv run python -m pilot.run_pilot --out-dir /results/pilot-v3
+uv run python -m pilot.analyze --in-dir /results/pilot-v3 --out-dir /results/report-v3
 ```
 
 `pilot.json` contains the numerical evidence; `pilot.md` labels the decisions.
@@ -28,13 +29,16 @@ A missing case, smoke record or unresolved frequency is not a pass. The analyzer
 writes a failure report rather than exiting early. Overall PASS requires a complete
 matrix and at least one speed passing all its gates. Inspect `by_lattice_speed`
 before selecting a production configuration.
-For each of six conditions, both lattice speeds (0.054, 0.03) use three base grids
+For each of six conditions, the single lattice speed .020 uses three base grids
 and two medium-grid perturbations: 1.5 times the tunnel height or 1.5 times the
 length *behind* the vehicle. `CORNERS` in the runner is the ordered list in SI
 units. Use six of eight endpoint combinations, omitting the opposing corners
 (10, 40, .10) and (50, 0, .25). Every factor occurs at each extreme three times;
 both highest-Re/lowest-clearance roof angles and the all-min/all-max cases remain.
-Use only in-training-range pilot conditions to choose the common saved cadence.
+Index = `5*corner + config`, with `config` = coarse, medium, fine, tall-medium,
+long-medium in that order. Incompatible solver versions, case metadata, and
+out-of-matrix archive names are rejected, not silently filtered. Use only
+in-training-range pilot conditions to choose the common saved cadence.
 
 ## Observables and uncertainty
 
@@ -52,8 +56,9 @@ Use only in-training-range pilot conditions to choose the common saved cadence.
   y-up order. Momentum-exchange forces use `0.5*Ulat^2*H_cells`. Recorded mass and
   cumulative inlet/outlet transfers are in lattice mass units. The flux check is
   maximum absolute inter-frame imbalance, including storage, divided by mean
-  absolute frame inlet transfer. `flux_version=2` measures the actual reservoir resets;
-  legacy records have no recoverable flux and cannot pass. 1% is a declared diagnostic tolerance, not a
+  absolute frame inlet transfer. `flux_version=3` measures populations crossing the
+  scored core faces, excluding sponge sources. `total_mass` separately includes
+  both absorbing layers. 1% is a declared diagnostic tolerance, not a
   threshold specified by the experiment plan. Mach and density extrema are spatial
   extrema at recorded instants, not bounds between frames.
 - A Hann-windowed, log-power-interpolated peak needs at least 12 samples, signal
@@ -80,21 +85,8 @@ Use only in-training-range pilot conditions to choose the common saved cadence.
 
 ## Estimated compute budget
 
-Local ARM64 host, process pinned to cores 0 and 1, NumPy solver, median of three
-50-step samples per grid/speed after 10 unmeasured steps. Hours are projections
-for one condition, not elapsed validation runs. They assume ten flow-throughs,
-nine cycles at St=0.2 to establish stationarity, and then either 30 cycles at
-St=0.05 (pilot) or 160 frames spaced by 0.3 H/U (production). Extra stationarity
-blocks, diagnostic sampling and filesystem I/O increase the actual wall time.
-
-| Grid | Lattice speed | ms/step | Pilot hours | Production hours |
-|---|---:|---:|---:|---:|
-| 192×72 | .054 | 1.751 | .122 | .032 |
-| 192×72 | .030 | 1.452 | .182 | .048 |
-| 256×96 | .054 | 2.587 | .240 | .064 |
-| 256×96 | .030 | 2.401 | .401 | .107 |
-| 384×144 | .054 | 5.401 | .752 | .200 |
-| 384×144 | .030 | 4.937 | 1.237 | .329 |
+The current padded-grid estimates are in [the audit](AUDIT.md). `--bench`
+measures each shape in a fresh process to avoid cross-case allocator effects.
 
 ## Production interface (after pilot approval)
 

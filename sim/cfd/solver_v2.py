@@ -7,6 +7,7 @@ from .solver import CX, CY, Tunnel, equilibrium
 
 HEIGHT, LENGTH, FRONT, NOSE, SLANT = .6, 1.8, 1.2, .35, .5
 SECTIONS = FRONT + LENGTH + HEIGHT * np.array([.5, 1., 2.])
+SOLVER_VERSION = 'd2q9-reg-sponge-v3'
 
 
 @dataclass(frozen=True)
@@ -14,14 +15,23 @@ class Grid:
     """Smagorinsky coefficient zero selects the molecular-viscosity reference."""
 
     resolution: float = 2.
-    speed: float = .054
+    speed: float = .020
     height_factor: float = 1.
     outlet_factor: float = 1.
     smagorinsky: float = 0.
+    sponge_heights: float = 2.
+    ramp_times: float = 5.
 
     def __post_init__(self):
         if not np.isfinite(self.smagorinsky) or self.smagorinsky < 0:
             raise ValueError('Smagorinsky coefficient must be finite and nonnegative')
+        if not all(np.isfinite(value) and value >= 0 for value in (self.sponge_heights, self.ramp_times)):
+            raise ValueError('invalid sponge length or ramp time')
+
+    @property
+    def solver_version(self):
+        return (f'{SOLVER_VERSION}:pad={float(self.sponge_heights)!r}:ramp={float(self.ramp_times)!r}'
+                f':Cs={float(self.smagorinsky)!r}')
 
     @property
     def dx(self):
@@ -46,17 +56,49 @@ class PhysicalTunnel(Tunnel):
     def __init__(self, params, grid):
         self.grid, self.speed, self.height = grid, grid.speed, HEIGHT/grid.dx
         self.smagorinsky = grid.smagorinsky
-        self.solid = geometry(params, grid)
+        self.pad = round(grid.sponge_heights*self.height)
+        self.core = slice(self.pad, self.pad+grid.shape[1])
+        self.solid = np.pad(geometry(params, grid), ((0, 0), (self.pad, self.pad)))
         self.relaxation = 1 / (.5 + 3*self.speed*LENGTH/grid.dx/params['reynolds_number'])
-        self.rho = np.ones(grid.shape, np.float32)
-        self.f = equilibrium(self.rho, self.speed*(~self.solid).astype(np.float32), 0.)
+        self.rho = np.ones(self.solid.shape, np.float32)
+        self.steps = 0
+        self.ramp_steps = round(grid.ramp_times*self.height/self.speed)
+        self._drive = 0. if self.ramp_steps else self.speed
+        self.f = equilibrium(self.rho, self.drive*(~self.solid).astype(np.float32), 0.)
         self.links = [np.where(~self.solid & np.roll(self.solid, (-dy, -dx), (0, 1)))
                       for dx, dy in zip(CX, CY)]
         self.inlet = equilibrium(1., self.speed, 0.)
+        depth = (np.arange(self.pad, dtype='f')+.5)/max(self.pad, 1)
+        self.damping = -np.expm1(-18*depth**2/(np.sqrt(3.)*max(self.pad, 1))).astype('f')
         self.flux_in = self.flux_out = 0.
 
+    @property
+    def drive(self):
+        return self._drive
+
+    def step(self):
+        self.steps += 1
+        if self.steps <= self.ramp_steps:
+            self._drive = self.speed*(.5-.5*np.cos(np.pi*self.steps/self.ramp_steps))
+        return super().step()
+
+    def face_flux(self, col):
+        """Right-going minus left-going streamed mass across the left face of col."""
+        east, west = self.f[:, :, col], self.f[:, :, col-1]
+        return (east[[1, 5, 8]].sum(dtype='d') - east[5, 0]
+                - west[[3, 6, 7]].sum(dtype='d') + west[6, 0])
+
     def boundaries(self):
-        """Integrated lattice masses: periodic seam transport plus each reservoir reset."""
+        """Budget the scored interior separately from external sponge source terms."""
+        if self.pad:
+            self.flux_in += self.face_flux(self.core.start)
+            self.flux_out += self.face_flux(self.core.stop)
+            super().boundaries()
+            target = self.inlet if self.steps >= self.ramp_steps else equilibrium(1., self.drive, 0.)
+            for slab, strength in ((self.f[:, :, :self.pad], self.damping[::-1]),
+                                   (self.f[:, :, -self.pad:], self.damping)):
+                slab += strength*(target-slab)
+            return
         left, right = self.f[:, :, 0], self.f[:, :, -1]
         seam = (left[[1, 5, 8]].sum(dtype='d') - left[5, 0]
                 - right[[3, 6, 7]].sum(dtype='d') + right[6, 0])
@@ -72,14 +114,19 @@ class PhysicalTunnel(Tunnel):
         scale = physical_speed/self.speed
         pressure = (1.2/3*scale**2)*(rho-1.)
         pressure[self.solid] = 0.
-        cols = SECTIONS/self.grid.dx - .5
+        cols = self.pad + SECTIONS/self.grid.dx - .5
         row = (clearance+HEIGHT/2)/self.grid.dx - .5
         base = cols.astype(int)
         fraction = cols-base
         profiles = ((1-fraction)*ux[:, base] + fraction*ux[:, base+1])/self.speed
         vertical = ((1-fraction)*uy[:, base] + fraction*uy[:, base+1])/self.speed
         probes = vertical[int(row)]*(1-row%1) + vertical[int(row)+1]*(row%1)
+        core_rho, fluid = rho[:, self.core], ~self.solid[:, self.core]
+        sections = np.floor(np.array([.1, .35, .65, .9])*core_rho.shape[1]).astype(int)
+        section_rho = np.array([core_rho[fluid[:, col], col].mean(dtype='d') for col in sections])
         stats = dict(probes=probes, profiles=profiles.T, mach=np.hypot(ux, uy).max()*np.sqrt(3),
-                     rho_min=rho.min(), rho_max=rho.max(), mass=rho[~self.solid].sum(dtype='d'),
+                     rho_min=rho.min(), rho_max=rho.max(), mass=core_rho[fluid].sum(dtype='d'),
+                     total_mass=rho[~self.solid].sum(dtype='d'), pressure_sections=(section_rho-1)*scale**2*1.2/3,
+                     inlet_u_over_U=ux[:, self.core.start].mean()/self.speed,
                      flux_in=self.flux_in, flux_out=self.flux_out)
-        return (ux*scale, uy*scale, pressure), stats
+        return (ux[:, self.core]*scale, uy[:, self.core]*scale, pressure[:, self.core]), stats

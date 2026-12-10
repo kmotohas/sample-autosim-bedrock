@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from cfd.signals_v2 import peak
-from cfd.solver_v2 import HEIGHT
-from .run_pilot import CASES
+from cfd.solver_v2 import Grid, HEIGHT
+from .run_pilot import CASES, CONFIGS, params
+from .acoustics import diagnostics
 
 LIMITS = dict(cd=.05, cl=.10, st=.03, **{f'profile{idx}': .05 for idx in range(3)})
 
@@ -45,7 +46,7 @@ def summarize(data):
     uncertainty = np.std([[peak(col, interval)[0] for col in signals[sl].T] for sl in blocks],
                          axis=0, ddof=1) if len(blocks) >= 2 else np.full(4, np.nan)
     mass, inlet, outlet = [np.diff(np.r_[data['initial_'+key], data[key]]) for key in ('mass','flux_in','flux_out')]
-    valid_flux = int(data.get('flux_version', 0)) == 2
+    valid_flux = int(data.get('flux_version', 0)) == 3
     residual = np.max(abs(inlet-outlet-mass))/np.mean(abs(inlet)) if valid_flux and np.mean(inlet) > 0 else np.nan
     current_stationarity = int(data.get('stationarity_version', 0)) == 2
     gates = dict(stationarity=current_stationarity and bool(data['stationary']), record=bool(np.all(cycles >= 30)),
@@ -55,7 +56,13 @@ def summarize(data):
     height_cells = HEIGHT/float(data['dx'])
     lattice_speed = interval*height_cells/int(data['stride'])
     acoustic_st = height_cells/(4*np.sqrt(3)*data['solid_mask'].shape[1]*lattice_speed)
-    return dict(metrics=means, mean_cl=cl.mean(), signal_sd=signals.std(axis=0),
+    padded_st = acoustic_st*data['solid_mask'].shape[1]/(data['solid_mask'].shape[1]+2*int(data['sponge_cells']))
+    core_cells = np.count_nonzero(data['solid_mask'] == 0)
+    fluid_cells = core_cells + 2*int(data['sponge_cells'])*data['solid_mask'].shape[0]
+    acoustic = diagnostics(np.column_stack((data['total_mass'], data['mass'], signals, data['pressure_sections'],
+                                           data['inlet_u_over_U'])), interval, fluid_cells, core_cells, acoustic_st, padded_st)
+    return dict(metrics=means, mean_cl=cl.mean(), signal_sd=signals.std(axis=0), st_bin=1/(len(cl)*interval),
+                padded_quarter_wave_st=padded_st, mean_inlet_u_over_U=data['inlet_u_over_U'].mean(), acoustic=acoustic,
                 duct_quarter_wave_st=acoustic_st, archived_stationary=bool(data['stationary']),
                 current_stationarity=current_stationarity,
                 flux_measured=bool(valid_flux), block_relative_sd=errors, st=peaks, st_sd=uncertainty, cycles=cycles,
@@ -87,6 +94,16 @@ def differences(first, second):
     return {key: relative(distance(first[key], second[key]), second[key]) for key in LIMITS}
 
 
+def outlet_check(base, extended):
+    """Descriptive, not a fit of St: distinguish resolved shift from insufficient evidence."""
+    shift = abs(base['st']-extended['st'])
+    tolerance = np.maximum(np.hypot(base['st_sd'], extended['st_sd']), max(base['st_bin'], extended['st_bin']))
+    status = 'unresolved'
+    if np.isfinite(shift).all() and np.isfinite(tolerance).all():
+        status = 'consistent' if (shift <= tolerance).all() else 'shifted'
+    return dict(status=status, shift=shift, tolerance=tolerance)
+
+
 def clean(value):
     if isinstance(value, dict):
         return {key: clean(item) for key, item in value.items()}
@@ -99,12 +116,26 @@ def clean(value):
 
 def analyze(directory):
     cases, comparisons, grid_gates = {}, {}, {}
+    expected_names = {f'case-{index:02d}.npz' for index in range(len(CASES))}
+    unexpected = sorted(path.name for path in directory.glob('case-*.npz') if path.name not in expected_names)
+    if unexpected:
+        raise ValueError(f'unexpected pilot archives (mixed matrix?): {unexpected}')
     for index in range(len(CASES)):
         path = directory/f'case-{index:02d}.npz'
         if path.exists():
             with np.load(path) as data:
-                if int(data['case_index']) != index:
-                    raise ValueError(f'{path}: mismatched pilot case')
+                corner, speed, (resolution, height, outlet) = CASES[index]
+                grid = Grid(resolution, speed, height, outlet)
+                expected = dict(solver_version=grid.solver_version, case_index=index, case_corner=corner,
+                                case_config=index%len(CONFIGS), lattice_speed=speed, resolution=resolution,
+                                height_factor=height, outlet_factor=outlet, smagorinsky=grid.smagorinsky,
+                                ramp_times=grid.ramp_times, sponge_heights=grid.sponge_heights,
+                                sponge_cells=round(grid.sponge_heights*HEIGHT/grid.dx), dx=grid.dx, **params(corner))
+                for key, value in expected.items():
+                    if key not in data or data[key].shape != () or data[key].item() != value:
+                        raise ValueError(f'{path}: missing or mismatched {key}; expected {value!r}')
+                if data['solid_mask'].shape != grid.shape:
+                    raise ValueError(f'{path}: scored shape mismatch')
                 cases[index] = summarize(data)
     for start in range(0, len(CASES), 5):
         if start+1 not in cases:
@@ -114,6 +145,8 @@ def analyze(directory):
         for offset, label in ((3, 'height_relative'), (4, 'outlet_relative')):
             if start+offset in cases:
                 comparisons[start][label] = differences(cases[start+offset]['metrics'], middle)
+        if start+4 in cases:
+            comparisons[start]['outlet_wake_check'] = outlet_check(cases[start+1], cases[start+4])
         if start+2 not in cases:
             continue
         fine = cases[start+2]['metrics']
@@ -125,16 +158,11 @@ def analyze(directory):
         grid_gates[start] = {**{key: diffs[key] <= limit for key, limit in LIMITS.items()},
             'uncertainty': all(cases[start+idx]['block_relative_sd'][key] < limit
                                for idx in range(3) for key, limit in LIMITS.items())}
-    speeds = {start: differences(cases[start+1]['metrics'], cases[start+6]['metrics'])
-              for start in range(0, len(CASES), 10) if start+1 in cases and start+6 in cases}
-    lanes = {}
-    for speed in (.054, .03):
-        indices = [idx for idx, case in enumerate(CASES) if case[1] == speed]
-        lanes[str(speed)] = all(idx in cases and all(cases[idx]['gates'].values()) for idx in indices) and all(
-            idx in grid_gates and all(grid_gates[idx].values()) for idx in indices if idx%5 == 0)
-    passed = len(cases) == len(CASES) and any(lanes.values())
-    return clean(dict(passed=passed, by_lattice_speed=lanes, missing=sorted(set(range(len(CASES)))-cases.keys()), cases=cases,
-                      grid_gates=grid_gates, comparisons=comparisons, lattice_speed_relative=speeds))
+    passed = (len(cases) == len(CASES) and all(all(row['gates'].values()) for row in cases.values()) and
+              all(all(grid_gates[start].values()) for start in range(0, len(CASES), len(CONFIGS))))
+    return clean(dict(passed=passed, by_lattice_speed={str(Grid().speed): passed}, solver_version=Grid().solver_version,
+                      missing=sorted(set(range(len(CASES)))-cases.keys()), cases=cases,
+                      grid_gates=grid_gates, comparisons=comparisons))
 
 
 if __name__ == '__main__':
@@ -162,5 +190,9 @@ if __name__ == '__main__':
                     unavailable.add('stationarity')
             rows.append(f'- {section} {idx}: '+', '.join(
                 f'{key}: {"UNVERIFIED" if key in unavailable else verdict(value)}' for key,value in gates.items()))
-    rows += ['', 'See pilot.json for measured values, block scatter, observed orders and domain sensitivities.']
+    for start, comparison in report['comparisons'].items():
+        if 'outlet_wake_check' in comparison:
+            rows.append(f'- Group {start} wake frequencies vs extended outlet: {comparison["outlet_wake_check"]["status"]}')
+    rows += ['', 'Outlet-length checks are descriptive: even a consistent frequency is not proof of physical shedding.',
+             'See pilot.json for measured values, mass spectra, pressure phases, block scatter and domain sensitivities.']
     (args.out_dir/'pilot.md').write_text('\n'.join(rows)+'\n')

@@ -1,8 +1,9 @@
-"""Array order: six corners × two inlet speeds × five configurations (60 jobs)."""
+"""Array order: six corners × five .020 configurations (30 jobs)."""
 
 import argparse
 import os
 from itertools import product
+from multiprocessing import get_context
 from pathlib import Path
 from time import perf_counter
 import numpy as np
@@ -13,7 +14,7 @@ from cfd.solver_v2 import Grid, PhysicalTunnel
 CORNERS = [corner for corner in product((10., 50.), (0., 40.), (.10, .25))
            if corner not in {(10., 40., .10), (50., 0., .25)}]
 CONFIGS = [(1.5, 1., 1.), (2., 1., 1.), (3., 1., 1.), (2., 1.5, 1.), (2., 1., 1.5)]
-CASES = list(product(range(len(CORNERS)), (.054, .03), CONFIGS))
+CASES = list(product(range(len(CORNERS)), (.020,), CONFIGS))
 
 
 def params(corner):
@@ -22,23 +23,29 @@ def params(corner):
                 reynolds_number=20*speed, condition_id=corner)
 
 
-def benchmark():
-    for resolution, inlet in product((1.5, 2., 3.), (.054, .03)):
-        grid = Grid(resolution, inlet)
-        tunnel = PhysicalTunnel(params(0), grid)
-        for _ in range(10):
+def benchmark_config(config):
+    resolution, height, outlet = config
+    grid = Grid(resolution=resolution, height_factor=height, outlet_factor=outlet)
+    tunnel = PhysicalTunnel(params(0), grid)
+    for _ in range(64):
+        tunnel.step()
+    samples = []
+    for _ in range(3):
+        start = perf_counter()
+        for _ in range(128):
             tunnel.step()
-        runs = []
-        for _ in range(3):
-            start = perf_counter()
-            for _ in range(50):
-                tunnel.step()
-            runs.append((perf_counter()-start)/50)
-        cost = np.median(runs)
-        warmup = (10*grid.shape[1]+9/.2*tunnel.height)/inlet
-        print(f'{grid.shape[::-1]} Ulat={inlet}: {1000*cost:.3f} ms/step; '
-              f'pilot={(warmup+30/.05*tunnel.height/inlet)*cost/3600:.3f} h; '
-              f'production={(warmup+160*.3*tunnel.height/inlet)*cost/3600:.3f} h', flush=True)
+        samples.append((perf_counter()-start)/128)
+    cost = np.median(samples)
+    warmup = (10*grid.shape[1]+9/.2*tunnel.height)/grid.speed
+    return (f'core={grid.shape[::-1]} padded={tunnel.solid.shape[::-1]} Ulat={grid.speed}: {1000*cost:.3f} ms/step; '
+            f'pilot={(warmup+30/.05*tunnel.height/grid.speed)*cost/3600:.3f} h; '
+            f'production={(warmup+160*.3*tunnel.height/grid.speed)*cost/3600:.3f} h')
+
+
+def benchmark():
+    with get_context('spawn').Pool(1, maxtasksperchild=1) as pool:
+        for result in pool.imap(benchmark_config, CONFIGS):
+            print(result, flush=True)
 
 
 if __name__ == '__main__':
@@ -54,10 +61,11 @@ if __name__ == '__main__':
         benchmark()
     else:
         if args.index is None or not 0 <= args.index < len(CASES) or args.out_dir is None:
-            parser.error('supply --out-dir and index in [0,59]')
+            parser.error(f'supply --out-dir and index in [0,{len(CASES)-1}]')
         corner, inlet, (resolution, height, outlet) = CASES[args.index]
         data = generate(params(corner), Grid(resolution, inlet, height, outlet),
                         frames=16 if args.smoke else 160, cadence=args.cadence, pilot=True,
                         smoke=args.smoke, min_st=args.min_st)
         args.out_dir.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(args.out_dir/f'case-{args.index:02d}.npz', **data, case_index=args.index)
+        np.savez_compressed(args.out_dir/f'case-{args.index:02d}.npz', **data, case_index=args.index,
+                            case_corner=corner, case_config=args.index%len(CONFIGS))
