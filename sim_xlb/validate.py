@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+import jax
+import jaxlib
 import numpy as np
 
 from .records import trace
@@ -18,8 +20,8 @@ CASES = [(collision,kind,args) for collision in ('bgk','kbc') for kind,args in
           [('pulse',args) for args in product(('inlet','outlet'),(False,True))])]
 
 
-def shear(collision):
-    case = Case(kind='periodic',dx=1.,height=32.,length=8.,sponge=0.,reynolds=8.,reference=8.,collision=collision)
+def shear(collision, *, length=8.):
+    case = Case(kind='periodic',dx=1.,height=32.,length=length,sponge=0.,reynolds=8.,reference=8.,collision=collision)
     tunnel = Tunnel(case)
     wave = np.sin(2*np.pi*tunnel.y/case.height).astype('f')
     tunnel.f = tunnel.equilibrium(1.,.005*wave,0.)
@@ -29,12 +31,15 @@ def shear(collision):
     tunnel.advance(20)
     initial = amplitude()
     tunnel.advance(400)
-    observed = -np.log(amplitude()/initial)/(400*(2*np.pi/case.height)**2)
-    return dict(observed=observed,expected=case.viscosity,passed=bool(abs(observed/case.viscosity-1)<.02))
+    final = amplitude()
+    observed = -np.log(final/initial)/(400*(2*np.pi/case.height)**2)
+    return dict(observed=observed,expected=case.viscosity,passed=bool(abs(observed/case.viscosity-1)<.02),
+                amplitude_initial=initial,amplitude_final=final,grid=list(tunnel.solid.shape),
+                population_dtype=str(tunnel.f.dtype))
 
 
-def pulse(collision,side,padded):
-    case = Case(kind='empty',reynolds=200.,dx=.05/1.5,sponge=1.2 if padded else 0.,ramp=0.,collision=collision)
+def pulse(collision,side,padded, *, dx=.05/1.5):
+    case = Case(kind='empty',reynolds=200.,dx=dx,sponge=1.2 if padded else 0.,ramp=0.,collision=collision)
     sound, direction = 1/np.sqrt(3), 1 if side=='outlet' else -1
     traces = []
     for amplitude in (0.,.001):
@@ -55,15 +60,21 @@ def pulse(collision,side,padded):
     time = (np.arange(len(density))+1)*sound/height
     incident = abs(sound*density+direction*velocity)[(time>1)&(time<3.5)].max()
     returned = abs(sound*density-direction*velocity)[time>3.5].max()
-    return dict(return_over_incident=float(returned/incident))
+    ratio = float(returned/incident) if incident>0 else float('nan')
+    result = dict(return_over_incident=ratio,incident=incident,returned=returned,pad_cells=tunnel.pad,
+                  grid=list(tunnel.solid.shape),probe=probe,population_dtype=str(tunnel.f.dtype))
+    if padded: result['passed'] = bool(np.isfinite(ratio) and ratio<.02)
+    return result
 
 
-def evaluate(index):
+def evaluate(index, *, reduced=False):
     collision,kind,args = CASES[index]
+    if reduced and kind not in ('pulse','shear'):
+        raise ValueError('reduced resolution is only defined for numerical controls')
     if kind == 'shear':
-        result = shear(collision)
+        result = shear(collision,length=4. if reduced else 8.)
     elif kind == 'pulse':
-        result = pulse(collision,*args)
+        result = pulse(collision,*args,dx=.05 if reduced else .05/1.5)
     elif kind == 'dfg':
         result = trace(Case(dx=.1/80,length=2.2,height=.41,reference=.1,center=(.2,.2),sponge=0.,
                             reynolds=100.,kind=kind,collision=collision))
@@ -76,7 +87,10 @@ def evaluate(index):
                             sponge=2.,reynolds=reynolds,kind=kind,collision=collision))
         measured = np.array([result[key] for key in ('st','cd','cl')])
         result['passed'] = bool(result['stationary'] and np.all(abs(measured/QU[reynolds]-1)<=[.02,.03,.05]))
-    return dict(index=index,collision=collision,kind=kind,args=args,**result)
+    device = jax.devices()[0]
+    runtime = dict(platform=device.platform,device=device.device_kind,jax=jax.__version__,jaxlib=jaxlib.__version__,
+                   x64=jax.config.x64_enabled,matmul_precision=jax.config.jax_default_matmul_precision)
+    return dict(index=index,collision=collision,kind=kind,args=args,reduced=reduced,runtime=runtime,**result)
 
 
 def write(path,row):
