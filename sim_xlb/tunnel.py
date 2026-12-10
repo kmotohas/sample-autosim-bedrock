@@ -14,6 +14,7 @@ from xlb.operator.stream import Stream
 from xlb.velocity_set import D2Q9
 
 jax.config.update('jax_enable_x64', True)
+jax.config.update('jax_default_matmul_precision', 'highest')
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ from sim.cfd.scenarios_v2 import design_version
 from sim.cfd.solver_v2 import geometry, Grid
 from sim_xlb.run_scenario import generate, restrict
 from sim_xlb.tunnel import Case, Tunnel, surface
-from sim_xlb.validate import shear
+from sim_xlb.validate import evaluate, shear
 
 
 def test_vehicle_outline():
@@ -33,6 +33,26 @@ def test_uniform_road_flow():
     np.testing.assert_allclose(tunnel.f,initial,rtol=2e-5,atol=1e-7)
     expected = 25*.02*(10-1/6)
     np.testing.assert_allclose(tunnel.flux,[expected,expected],rtol=1e-4)
+
+
+@pytest.mark.parametrize('index,kind,args,grid',[(9,'shear',(),[4,32]),(11,'pulse',('inlet',True),[176,48])])
+def test_indexed_numerical_controls(index,kind,args,grid):
+    row = evaluate(index,reduced=True)
+    assert (row['collision'],row['kind'],row['args'])==('bgk',kind,args)
+    assert row['grid']==grid and row['population_dtype']=='float32'
+    assert row['passed'] and row['runtime']['matmul_precision']=='highest'
+    if index==11:
+        assert row['pad_cells']==24 and row['incident']>0
+        assert 0<=row['returned']<.02*row['incident']
+    else:
+        assert abs(row['observed']/.02-1)<.02
+
+
+def test_compiled_contractions_require_full_precision():
+    tunnel = Tunnel(Case(kind='periodic',dx=1.,height=32.,length=4.,sponge=0.))
+    ir = Tunnel._advance.lower(tunnel,tunnel.f,0,1,tunnel.flux).as_text()
+    dots = [line for line in ir.splitlines() if 'stablehlo.dot_general' in line]
+    assert len(dots)>=2 and all('precision = [HIGHEST, HIGHEST]' in line for line in dots)
 
 
 def test_partial_volume():
