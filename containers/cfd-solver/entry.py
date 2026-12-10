@@ -2,6 +2,7 @@
 
 Environment (job definition + submit-time overrides):
   DATA_BUCKET, RUN_ID, AWS_BATCH_JOB_ARRAY_INDEX
+  CASE_LIST (optional) = comma-separated case indices; array child k runs the k-th one
   MODE = v1 (default; demo pipeline) | pilot (stage 0a) | v2 (experiment data)
   v1:    N_SCENARIOS, SEED
   pilot: (index 0..59 selects corner x lattice speed x grid config)
@@ -30,6 +31,8 @@ def main():
     if not SAFE.fullmatch(run_id):
         sys.exit(f"invalid RUN_ID {run_id!r}")
     index = int(os.environ.get("AWS_BATCH_JOB_ARRAY_INDEX", "0"))
+    if os.environ.get("CASE_LIST"):  # re-run selected indices: array child k runs CASE_LIST[k]
+        index = [int(item) for item in os.environ["CASE_LIST"].split(",")][index]
     work = Path("/work/out")
     if mode == "v1":
         out = work / f"scenario_{index:04d}.npz"
