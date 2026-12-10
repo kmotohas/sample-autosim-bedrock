@@ -75,5 +75,6 @@ Bedrock の許可は次の 3 つです。どれも `bedrock:InferenceProfileArn`
 | 生成コードの実行 | 候補プログラムは AutoSim の Python 監査フックの下で動きます。カーネル分離ではありません | 外部への経路がないこと、IAM の範囲が限られることで被害を抑えます。採用前に `candidate.py` を人が読みます |
 | global 推論プロファイル | 推論が世界中の商用リージョンへ転送される場合があります | `-c bedrockInferenceProfileId=jp.anthropic.claude-opus-5-5` で国内だけのプロファイルに切り替えます |
 | イメージの取得元 | CodeBuild は VPC 外で public.ecr.aws・ghcr.io・npm・PyPI・Debian から取得します | 社内ミラーやプライベートレジストリに差し替えます。必要ならバージョンをハッシュで固定します |
+| Claude Fable 5.2（実験の候補） | AWS がプロンプトと応答を最大 30 日保持し、審査することがある（データ保持モード `aws_review` 系）。US プロファイルでのみ使い、東京の設定は変えていない | 機密データを使う場合は Fable を候補から外すか、EFS などの契約を確認する |
 | Bedrock の呼び出し記録 | アカウント単位の設定のため、このスタックでは有効にしていません | Bedrock のモデル呼び出しログを、アカウントの方針に合わせて有効にします |
 | データの残存 | `retainData=true` のとき、スタック削除後もバケットとキーが残ります | 不要になったら手動で削除します |
