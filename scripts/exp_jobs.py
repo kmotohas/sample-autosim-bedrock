@@ -132,7 +132,7 @@ def main():
         submit(f'{exp}-nnpred-{label}-{a.split}', gpu, o['OutNnJobDef'], {
             'MODE': 'predict', 'CHECKPOINT_URI': f'{base}/nn/{label}/best.pt', 'RUN_LABEL': label,
             'INPUTS_URI': f'{base}/inputs/{a.split}_inputs.npz',
-            'OUT_URI': f'{base}/pred/nn/{label}/{a.split}.npz'}, a.depends)
+            'OUT_URI': f'{base}/pred/{a.model}/{label}/{a.split}.npz'}, a.depends)
     elif a.command == 'baseline':
         label = safe(a.label or a.method)
         tool = 'coarse_lbm' if a.method == 'coarse_lbm' else 'baseline'
