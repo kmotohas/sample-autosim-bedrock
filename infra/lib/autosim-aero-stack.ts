@@ -204,11 +204,12 @@ export class AutoSimAeroStack extends cdk.Stack {
     const runnerRepo = repository('RunnerRepo', `${name}/autosim-runner`);
     const toolsRepo = repository('ExpToolsRepo', `${name}/exp-tools`);
     const nnRepo = repository('NnRepo', `${name}/nn`);
+    const xlbRepo = repository('XlbRepo', `${name}/xlb`);
 
     const source = new s3assets.Asset(this, 'ContainerSource', {
       path: REPO_ROOT,
       exclude: ['*', '!sim', '!sim/**', '!containers', '!containers/**', '!exp', '!exp/**', '!exp_nn', '!exp_nn/**',
-        '!exp_autosim', '!exp_autosim/**', '**/.venv', '**/.pytest_cache',
+        '!exp_autosim', '!exp_autosim/**', '!sim_xlb', '!sim_xlb/**', '**/.venv', '**/.pytest_cache',
         'sim/.venv', 'sim/.verify', 'sim/.pytest_cache', '**/__pycache__', '**/*.pyc'],
     });
     const imageTag = source.assetHash.slice(0, 24);
@@ -364,11 +365,12 @@ export class AutoSimAeroStack extends cdk.Stack {
       environmentVariables: {
         REGISTRY: { value: `${account}.dkr.ecr.${region}.amazonaws.com` },
         NN_REPO: { value: nnRepo.repositoryName },
+        XLB_REPO: { value: xlbRepo.repositoryName },
       },
       buildSpec: codebuild.BuildSpec.fromObject({ version: '0.2', phases: { build: { commands: ['bash containers/build-nn-image.sh'] } } }),
     });
-    nnRepo.grantPullPush(nnBuild);
-    nnBuild.addToRolePolicy(new iam.PolicyStatement({ actions: ['ecr:DescribeImages'], resources: [nnRepo.repositoryArn] }));
+    [nnRepo, xlbRepo].forEach((repo) => { repo.grantPullPush(nnBuild); repo.grantPull(executionRole); });
+    nnBuild.addToRolePolicy(new iam.PolicyStatement({ actions: ['ecr:DescribeImages'], resources: [nnRepo.repositoryArn, xlbRepo.repositoryArn] }));
     source.grantRead(nnBuild);
     for (const fn of [onEvent, isComplete]) {
       fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds'], resources: [nnBuild.projectArn] }));
@@ -457,6 +459,27 @@ export class AutoSimAeroStack extends cdk.Stack {
       }),
       timeout: Duration.hours(4), retryAttempts: 1, propagateTags: true,
     });
+    // Reference CFD on XLB (GPU). Writes only runs/*/scenarios/*, like the CPU solver.
+    const xlbRole = role('XlbJobRole', 'XLB reference CFD on GPU: writes runs/*/scenarios/* only');
+    dataBucket.grantPut(xlbRole, 'runs/*/scenarios/*');
+    const xlbJob = new batch.EcsJobDefinition(this, 'XlbJobDef', {
+      container: new batch.EcsEc2ContainerDefinition(this, 'XlbContainer', {
+        image: ecs.ContainerImage.fromEcrRepository(xlbRepo, imageTag), executionRole, user: '1001',
+        cpu: 4, memory: Size.gibibytes(14), gpu: 1, jobRole: xlbRole,
+        environment: { ...expEnv, XLA_PYTHON_CLIENT_PREALLOCATE: 'false' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'xlb' }),
+      }),
+      timeout: Duration.hours(12),
+      retryAttempts: 3,
+      retryStrategies: [
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.SPOT_INSTANCE_RECLAIMED),
+        batch.RetryStrategy.of(batch.Action.RETRY, batch.Reason.CANNOT_PULL_CONTAINER),
+        batch.RetryStrategy.of(batch.Action.EXIT, batch.Reason.custom({ onExitCode: '*' })),
+      ],
+      propagateTags: true,
+    });
+    xlbJob.node.addDependency(nnImages);
+    new cdk.CfnOutput(this, 'OutXlbJobDef', { value: xlbJob.jobDefinitionArn });
     [toolsJob, searchJob, programJob].forEach((job) => job.node.addDependency(images));
     nnJob.node.addDependency(nnImages);
     new cdk.CfnOutput(this, 'OutExpToolsJobDef', { value: toolsJob.jobDefinitionArn });
@@ -572,6 +595,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     ack(nnRole, ['IAM5'], `${kmsGrant} ${prefixScoped}`);
     ack(toolsRole, ['IAM5'], `${kmsGrant} Trusted tools read runs/* and read/write exp/* (they assemble truth splits and score predictions).`);
     ack(nnBuild, ['IAM5'], `${kmsGrant} CodeBuild report groups, its log group and the CDK asset bucket are CDK-generated scopes; ecr:GetAuthorizationToken has no resource scope.`);
+    ack(xlbRole, ['IAM5'], 'KMS data-key actions come from CDK grants on the project CMK; S3 writes limited to runs/*/scenarios/*.');
     ack(gpuEnv, ['IAM4'], 'AmazonEC2ContainerServiceforEC2Role is the AWS-managed policy the ECS agent on Batch container instances requires.');
     const sdkFunction = this.node.tryFindChild('AWS679f53fac002430cb0da5b7982bd2287');
     if (sdkFunction) ack(sdkFunction, ['IAM4', 'L1'], 'CDK AwsCustomResource singleton used once at deploy time for ec2:DescribePrefixLists.');

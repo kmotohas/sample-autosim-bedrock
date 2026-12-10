@@ -29,7 +29,7 @@ test('Fargate jobs run on arm64 without public IPs; the GPU job runs on EC2', ()
     expect(job.Properties.ContainerProperties.RuntimePlatform).toEqual({ CpuArchitecture: 'ARM64', OperatingSystemFamily: 'LINUX' });
     expect(job.Properties.ContainerProperties.NetworkConfiguration).toEqual({ AssignPublicIp: 'DISABLED' });
   }
-  expect(jobs.length - fargate.length).toBe(1);
+  expect(jobs.length - fargate.length).toBe(2);
   template.hasResourceProperties('AWS::Batch::ComputeEnvironment', {
     ComputeResources: Match.objectLike({ Type: 'FARGATE_SPOT' }),
   });
@@ -74,5 +74,5 @@ test('ECR repositories scan on push with immutable tags', () => {
   template.resourcePropertiesCountIs('AWS::ECR::Repository', {
     ImageScanningConfiguration: { ScanOnPush: true },
     ImageTagMutability: 'IMMUTABLE',
-  }, 4);
+  }, 5);
 });
