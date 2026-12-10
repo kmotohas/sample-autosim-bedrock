@@ -1,0 +1,17 @@
+[project]
+name = "autosim-xlb"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["xlb[warp]==0.3.2", "jax==0.8.2", "numpy>=2.1.2", "scipy>=1.15", "boto3>=1.35"]
+
+[project.optional-dependencies]
+gpu = ["jax[cuda12]==0.8.2 ; platform_machine == 'x86_64'"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'aarch64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.pytest.ini_options]
+pythonpath = [".."]
