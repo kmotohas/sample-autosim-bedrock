@@ -5,6 +5,7 @@ from itertools import product
 import json
 import os
 from pathlib import Path
+from time import perf_counter
 
 import jax
 import jaxlib
@@ -18,6 +19,10 @@ QU = {100:(.1649,1.317,.2224),200:(.1958,1.316,.4678)}
 CASES = [(collision,kind,args) for collision in ('bgk','kbc') for kind,args in
          ([('cylinder',args) for args in product(QU,(40,80),(.05,.025))]+[('dfg',()),('shear',())]+
           [('pulse',args) for args in product(('inlet','outlet'),(False,True))])]
+DOMAIN_START = len(CASES)
+CASES.extend((collision,'domain',(reynolds,upstream,downstream,'slip'))
+             for collision,reynolds,upstream,downstream in product(('bgk','kbc'),QU,(8,16,32),(24,48)))
+CASES.append(('kbc','domain',(100,8,24,'freestream')))
 
 
 def shear(collision, *, length=8.):
@@ -82,11 +87,25 @@ def evaluate(index, *, reduced=False):
         measured = np.array([result['st'],*result['cd_range'],*result['cl_range']])
         result['passed'] = bool(result['stationary'] and np.all(abs(measured/expected-1)<=[.01,.02,.02,.02,.02]))
     else:
-        reynolds,diameter,blockage = args
-        result = trace(Case(dx=1/diameter,length=32.,height=1/blockage,reference=1.,center=(8.,.5/blockage),
-                            sponge=2.,reynolds=reynolds,kind=kind,collision=collision))
+        if kind=='domain':
+            reynolds,upstream,downstream,lateral = args
+            diameter,blockage = 40,.025
+        else:
+            reynolds,diameter,blockage = args
+            upstream,downstream,lateral = 8,24,'slip'
+        case = Case(dx=1/diameter,length=upstream+downstream,height=1/blockage,reference=1.,
+                    center=(upstream,.5/blockage),sponge=2.,reynolds=reynolds,kind='cylinder',
+                    lateral_freestream=lateral=='freestream',collision=collision)
+        start = perf_counter()
+        result = trace(case)
+        elapsed = perf_counter()-start
+        sites = (round(case.length/case.dx)+2*round(case.sponge/case.dx))*round(case.height/case.dx)
         measured = np.array([result[key] for key in ('st','cd','cl')])
-        result['passed'] = bool(result['stationary'] and np.all(abs(measured/QU[reynolds]-1)<=[.02,.03,.05]))
+        errors = measured/QU[reynolds]-1
+        result['passed' if kind=='cylinder' else 'within_qu_tolerances'] = bool(result['stationary'] and np.all(abs(errors)<=[.02,.03,.05]))
+        result.update(upstream_D=upstream,downstream_D=downstream,lateral=lateral,diameter_cells=diameter,
+                      blockage=blockage,qu_relative_errors=errors.tolist(),trace_seconds=elapsed,
+                      effective_lups=sites*result['steps']/elapsed)
     device = jax.devices()[0]
     runtime = dict(platform=device.platform,device=device.device_kind,jax=jax.__version__,jaxlib=jaxlib.__version__,
                    x64=jax.config.x64_enabled,matmul_precision=jax.config.jax_default_matmul_precision)
@@ -102,15 +121,22 @@ def write(path,row):
     path.write_text(json.dumps(clean(row),allow_nan=False,indent=2)+'\n')
 
 
-def parser(count):
+def parser(count, *, domain_offset=False):
     cli = argparse.ArgumentParser()
-    cli.add_argument('--index',type=int,choices=range(count),default=os.getenv('AWS_BATCH_JOB_ARRAY_INDEX'))
+    cli.add_argument('--index',type=int,choices=range(count),help='absolute case index; overrides Batch array selection')
     cli.add_argument('--out',type=Path,required=True)
     args = cli.parse_args()
-    if args.index is None: cli.error('supply --index or AWS_BATCH_JOB_ARRAY_INDEX')
+    if args.index is None:
+        try:
+            offset = int(os.getenv('VALIDATE_INDEX_OFFSET','0')) if domain_offset else 0
+            child = int(os.environ['AWS_BATCH_JOB_ARRAY_INDEX'])
+        except (KeyError,ValueError):
+            cli.error('supply --index or valid integer Batch array settings')
+        args.index = offset+child
+        if min(offset,child)<0 or args.index>=count: cli.error('array index plus offset outside case list')
     return args
 
 
 if __name__ == '__main__':
-    args = parser(len(CASES))
+    args = parser(len(CASES),domain_offset=True)
     write(args.out/f'{args.index:04d}.json',evaluate(args.index))

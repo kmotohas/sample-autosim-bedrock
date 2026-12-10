@@ -32,6 +32,7 @@ class Case:
     sponge: float = 1.2
     ramp: float = 5.
     collision: str = 'bgk'
+    lateral_freestream: bool = False
 
     @property
     def viscosity(self):
@@ -125,16 +126,16 @@ class Tunnel:
                 continue
             if cy:
                 wall = 0 if cy < 0 else -1
-                fixed = case.kind == 'dfg' or (case.moving_road and wall == 0)
+                fixed = case.kind == 'dfg' or case.lateral_freestream or (case.moving_road and wall == 0)
                 if fixed:
-                    speed = drive if case.moving_road else 0.
+                    speed = drive if case.moving_road or case.lateral_freestream else 0.
                     streamed = streamed.at[opposite,:,wall].set(post[index,:,wall]-6*self.weights[index]*rho[:,wall]*cx*speed)
                 else:
                     streamed = streamed.at[reflect,:,wall].set(jp.roll(post[index,:,wall],cx))
             if cx and self.pad:
                 faces = jp.asarray([self.core.start,self.core.stop])-(cx>0)
                 crossing = post[index,faces,:]
-                if cy and case.kind == 'dfg':
+                if cy and (case.kind == 'dfg' or case.lateral_freestream):
                     crossing = crossing[:,1:] if cy < 0 else crossing[:,:-1]
                 elif cy < 0 and case.moving_road:
                     crossing = crossing[:,1:]

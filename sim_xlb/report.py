@@ -11,11 +11,19 @@ from . import validate
 
 
 def report(mode,directory):
-    cases = validate.CASES if mode=='validate' else shedding.CASES
+    indices = {'validate':range(validate.DOMAIN_START),'domain':range(validate.DOMAIN_START,len(validate.CASES)),
+               'map':range(len(shedding.CASES))}[mode]
     output = csv.writer(sys.stdout)
-    rows = [json.loads((directory/f'{index:04d}.json').read_text()) for index in range(len(cases))]
-    for index,row in enumerate(rows):
+    rows = [json.loads((directory/f'{index:04d}.json').read_text()) for index in indices]
+    for index,row in zip(indices,rows):
         if row['index']!=index: raise ValueError('index mismatch')
+    if mode=='domain':
+        output.writerow(['index','collision','Re','Xu_D','Xd_D','lateral','St','Cd','Cl_rms','stationary',
+                         'within_Qu_tolerances','steps','trace_seconds','effective_LUPS'])
+        for row in rows:
+            output.writerow([row['index'],row['collision'],*row['args'],*[row[key] for key in
+                ('st','cd','cl','stationary','within_qu_tolerances','steps','trace_seconds','effective_lups')]])
+        return
     if mode=='map':
         output.writerow(['collision','slant_deg','clearance_m','height_m','Re_L','St_medium','St_fine','consistent'])
         for row in rows:
@@ -41,7 +49,7 @@ def report(mode,directory):
 
 if __name__=='__main__':
     cli = argparse.ArgumentParser()
-    cli.add_argument('mode',choices=('map','validate'))
+    cli.add_argument('mode',choices=('map','validate','domain'))
     cli.add_argument('directory',type=Path)
     args = cli.parse_args()
     report(args.mode,args.directory)

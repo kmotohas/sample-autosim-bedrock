@@ -81,4 +81,5 @@ def trace(case, cycles=30):
                 cd_range=[float(values[:,0].min()),float(values[:,0].max())],
                 cl_range=[float(values[:,1].min()),float(values[:,1].max())],stationary=stable,
                 frequencies=frequencies.tolist(),powers=powers.tolist(),samples=len(values),
-                cycles=float(np.min(frequencies)*(len(values)-1)*interval),warmup=warm,stationarity_samples=history)
+                cycles=float(np.min(frequencies)*(len(values)-1)*interval),warmup=warm,stationarity_samples=history,
+                stride=stride,steps=tunnel.steps)
