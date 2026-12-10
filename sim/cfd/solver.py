@@ -59,7 +59,12 @@ class Tunnel:
         diagonals = noneq[5]+noneq[6]+noneq[7]+noneq[8]
         pxx, pyy = diagonals+noneq[1]+noneq[3], diagonals+noneq[2]+noneq[4]
         pxy = noneq[5]-noneq[6]+noneq[7]-noneq[8]
-        post = local_eq + (4.5*(1-self.relaxation))*WEIGHTS*(QXX*pxx + QYY*pyy + 2*QXY*pxy)
+        omega = self.relaxation
+        if getattr(self, 'smagorinsky', 0.):
+            stress = np.sqrt(2*(pxx**2 + pyy**2 + 2*pxy**2))
+            tau = 1/omega
+            omega = 2/(tau + np.sqrt(tau**2 + 18*self.smagorinsky**2*stress/rho))
+        post = local_eq + (4.5*(1-omega))*WEIGHTS*(QXX*pxx + QYY*pyy + 2*QXY*pxy)
         drag = lift = 0.
         for direction, (dx, dy) in enumerate(zip(CX, CY)):
             self.f[direction] = np.roll(post[direction], (dy, dx), (0, 1))

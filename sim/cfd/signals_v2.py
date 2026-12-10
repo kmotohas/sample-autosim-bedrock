@@ -32,7 +32,7 @@ def classify(signals, interval):
 
 
 def levels(block):
-    return np.r_[block[:, 0].mean(), np.sqrt(np.mean(block[:, 1:]**2, axis=0))]
+    return np.r_[block[:, 0].mean(), block[:, 1].std(), np.sqrt(np.mean(block[:, 2:]**2, axis=0))]
 
 
 def stationary(history, width):

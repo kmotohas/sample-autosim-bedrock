@@ -11,10 +11,17 @@ SECTIONS = FRONT + LENGTH + HEIGHT * np.array([.5, 1., 2.])
 
 @dataclass(frozen=True)
 class Grid:
+    """Smagorinsky coefficient zero selects the molecular-viscosity reference."""
+
     resolution: float = 2.
     speed: float = .054
     height_factor: float = 1.
     outlet_factor: float = 1.
+    smagorinsky: float = 0.
+
+    def __post_init__(self):
+        if not np.isfinite(self.smagorinsky) or self.smagorinsky < 0:
+            raise ValueError('Smagorinsky coefficient must be finite and nonnegative')
 
     @property
     def dx(self):
@@ -38,6 +45,7 @@ def geometry(params, grid):
 class PhysicalTunnel(Tunnel):
     def __init__(self, params, grid):
         self.grid, self.speed, self.height = grid, grid.speed, HEIGHT/grid.dx
+        self.smagorinsky = grid.smagorinsky
         self.solid = geometry(params, grid)
         self.relaxation = 1 / (.5 + 3*self.speed*LENGTH/grid.dx/params['reynolds_number'])
         self.rho = np.ones(grid.shape, np.float32)
@@ -52,9 +60,10 @@ class PhysicalTunnel(Tunnel):
         left, right = self.f[:, :, 0], self.f[:, :, -1]
         seam = (left[[1, 5, 8]].sum(dtype='d') - left[5, 0]
                 - right[[3, 6, 7]].sum(dtype='d') + right[6, 0])
-        self.flux_in += seam + (self.inlet[:, :, 0] - left).sum(dtype='d')
-        self.flux_out += seam - (self.f[:, :, -2] - right).sum(dtype='d')
+        left_before, right_before = left.sum(dtype='d'), right.sum(dtype='d')
         super().boundaries()
+        self.flux_in += seam + left.sum(dtype='d') - left_before
+        self.flux_out += seam - right.sum(dtype='d') + right_before
 
     def measure(self, physical_speed, clearance):
         rho, ux, uy = self.moments()

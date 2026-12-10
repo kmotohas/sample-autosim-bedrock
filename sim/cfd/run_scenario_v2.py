@@ -62,9 +62,10 @@ def generate(params, grid=Grid(), frames=160, cadence=.3, max_blocks=24,
     signals = np.column_stack([data['cl'], data['probes']])
     return dict(**params, **data, solid_mask=tunnel.solid.astype('f'), dt=interval*HEIGHT/speed,
                 flow_class=np.array(classify(signals, interval), dtype='<U10'), interval=interval,
-                stationary=stable, warmup_steps=warmup, stationarity_samples=len(history), stride=stride,
+                stationary=stable, stationarity_version=2, warmup_steps=warmup, stationarity_samples=len(history), stride=stride,
                 initial_mass=initial['mass'], initial_flux_in=initial['flux_in'],
-                initial_flux_out=initial['flux_out'], dx=grid.dx, smoke=smoke)
+                initial_flux_out=initial['flux_out'], flux_version=2, dx=grid.dx,
+                lattice_speed=grid.speed, smagorinsky=grid.smagorinsky, smoke=smoke)
 
 
 def main():

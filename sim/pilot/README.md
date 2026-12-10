@@ -44,11 +44,16 @@ Use only in-training-range pilot conditions to choose the common saved cadence.
   heights over the original tunnel height and relative Euclidean error at each
   section. Reported relative differences use the reference (fine or unperturbed)
   norm, not the smaller of two values.
+- See [the reference audit](AUDIT.md) before interpreting a spectral peak as shedding.
+  `metrics.cl` is the RMS of lift about its record mean; `mean_cl` is separate.
+  Stationarity likewise centers lift within each block; the three probes retain their raw RMS.
+  `duct_quarter_wave_st` is a diagnostic comparison, not a measured shedding frequency.
 - Gauge pressure is `1.2*(U/Ulat)^2*(rho_lat-1)/3`. Velocities are m/s in x-right,
   y-up order. Momentum-exchange forces use `0.5*Ulat^2*H_cells`. Recorded mass and
   cumulative inlet/outlet transfers are in lattice mass units. The flux check is
   maximum absolute inter-frame imbalance, including storage, divided by mean
-  absolute frame inlet transfer; 1% is a declared diagnostic tolerance, not a
+  absolute frame inlet transfer. `flux_version=2` measures the actual reservoir resets;
+  legacy records have no recoverable flux and cannot pass. 1% is a declared diagnostic tolerance, not a
   threshold specified by the experiment plan. Mach and density extrema are spatial
   extrema at recorded instants, not bounds between frames.
 - A Hann-windowed, log-power-interpolated peak needs at least 12 samples, signal

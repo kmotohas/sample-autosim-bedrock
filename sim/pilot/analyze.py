@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from cfd.signals_v2 import peak
+from cfd.solver_v2 import HEIGHT
 from .run_pilot import CASES
 
 LIMITS = dict(cd=.05, cl=.10, st=.03, **{f'profile{idx}': .05 for idx in range(3)})
@@ -21,7 +22,7 @@ def relative(delta, reference):
 
 
 def quantities(cd, cl, profiles, interval):
-    return dict(cd=cd.mean(), cl=np.sqrt(np.mean(cl**2)), st=peak(cl, interval)[0],
+    return dict(cd=cd.mean(), cl=cl.std(), st=peak(cl, interval)[0],
                 **{f'profile{idx}': profiles[:, idx].mean(axis=0) for idx in range(3)})
 
 
@@ -44,12 +45,20 @@ def summarize(data):
     uncertainty = np.std([[peak(col, interval)[0] for col in signals[sl].T] for sl in blocks],
                          axis=0, ddof=1) if len(blocks) >= 2 else np.full(4, np.nan)
     mass, inlet, outlet = [np.diff(np.r_[data['initial_'+key], data[key]]) for key in ('mass','flux_in','flux_out')]
-    residual = np.max(abs(inlet-outlet-mass))/max(np.mean(abs(inlet)), 1e-12)
-    gates = dict(stationarity=bool(data['stationary']), record=bool(np.all(cycles >= 30)),
+    valid_flux = int(data.get('flux_version', 0)) == 2
+    residual = np.max(abs(inlet-outlet-mass))/np.mean(abs(inlet)) if valid_flux and np.mean(inlet) > 0 else np.nan
+    current_stationarity = int(data.get('stationarity_version', 0)) == 2
+    gates = dict(stationarity=current_stationarity and bool(data['stationary']), record=bool(np.all(cycles >= 30)),
                  frequency=bool(np.all(abs(peaks[1:]-peaks[0]) <= np.hypot(uncertainty[1:], uncertainty[0]))),
                  mach=data['mach'].max() <= .2, density=data['rho_min'].min() >= .97 and data['rho_max'].max() <= 1.03,
                  flux=residual <= .01, production_length=not bool(data['smoke']))
-    return dict(metrics=means, block_relative_sd=errors, st=peaks, st_sd=uncertainty, cycles=cycles,
+    height_cells = HEIGHT/float(data['dx'])
+    lattice_speed = interval*height_cells/int(data['stride'])
+    acoustic_st = height_cells/(4*np.sqrt(3)*data['solid_mask'].shape[1]*lattice_speed)
+    return dict(metrics=means, mean_cl=cl.mean(), signal_sd=signals.std(axis=0),
+                duct_quarter_wave_st=acoustic_st, archived_stationary=bool(data['stationary']),
+                current_stationarity=current_stationarity,
+                flux_measured=bool(valid_flux), block_relative_sd=errors, st=peaks, st_sd=uncertainty, cycles=cycles,
                 blocks=len(blocks), flow_class=str(data['flow_class']), max_mach=data['mach'].max(),
                 density=[data['rho_min'].min(),data['rho_max'].max()], max_flux_residual=residual,
                 gates={key: bool(value) for key, value in gates.items()})
@@ -98,12 +107,21 @@ def analyze(directory):
                     raise ValueError(f'{path}: mismatched pilot case')
                 cases[index] = summarize(data)
     for start in range(0, len(CASES), 5):
-        if not all(start+offset in cases for offset in range(5)):
+        if start+1 not in cases:
             continue
-        coarse, middle, fine, tall, long = [cases[start+offset]['metrics'] for offset in range(5)]
-        diffs = differences(middle, fine)
-        comparisons[start] = dict(grid_relative=diffs, observed_order={key:order(coarse[key], middle[key], fine[key])
-            for key in LIMITS}, height_relative=differences(tall, middle), outlet_relative=differences(long, middle))
+        middle = cases[start+1]['metrics']
+        comparisons[start] = {}
+        for offset, label in ((3, 'height_relative'), (4, 'outlet_relative')):
+            if start+offset in cases:
+                comparisons[start][label] = differences(cases[start+offset]['metrics'], middle)
+        if start+2 not in cases:
+            continue
+        fine = cases[start+2]['metrics']
+        diffs = comparisons[start]['grid_relative'] = differences(middle, fine)
+        if start not in cases:
+            continue
+        coarse = cases[start]['metrics']
+        comparisons[start]['observed_order'] = {key: order(coarse[key], middle[key], fine[key]) for key in LIMITS}
         grid_gates[start] = {**{key: diffs[key] <= limit for key, limit in LIMITS.items()},
             'uncertainty': all(cases[start+idx]['block_relative_sd'][key] < limit
                                for idx in range(3) for key, limit in LIMITS.items())}
@@ -135,6 +153,14 @@ if __name__ == '__main__':
     for section, entries in [('Case', {idx: val['gates'] for idx,val in report['cases'].items()}),
                              ('Grid group', report['grid_gates'])]:
         for idx, gates in entries.items():
-            rows.append(f'- {section} {idx}: '+', '.join(f'{key}: {verdict(value)}' for key,value in gates.items()))
+            unavailable = set()
+            if section == 'Case':
+                case = report['cases'][idx]
+                if not case['flux_measured']:
+                    unavailable.add('flux')
+                if not case['current_stationarity']:
+                    unavailable.add('stationarity')
+            rows.append(f'- {section} {idx}: '+', '.join(
+                f'{key}: {"UNVERIFIED" if key in unavailable else verdict(value)}' for key,value in gates.items()))
     rows += ['', 'See pilot.json for measured values, block scatter, observed orders and domain sensitivities.']
     (args.out_dir/'pilot.md').write_text('\n'.join(rows)+'\n')
