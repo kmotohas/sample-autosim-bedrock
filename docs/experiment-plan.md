@@ -190,7 +190,7 @@ AutoSim の 20 反復と NN の 6 設定は、同じ計算量ではない。そ�
 - **主の比較（H1〜H4、E1〜E6）では LLM を 1 つに固定する。** LLM を混ぜると、手法の差と LLM の差が区別できなくなる。論文も主実験は 1 つのエージェントで行い、他のエージェントは別の実験（論文 B.2、4 エージェント、有意差なし p = 0.075）で調べている。
 - 「エージェント」は、ハーネスとモデルと effort の組として記録する（例：Codex + GPT-6.2 Astra + service tier ultrafast）。
 - 候補は 3 つ：Claude Code + Claude Opus 5.5（global）、Claude Code + Claude Fable 5.2（**US プロファイル** `us.anthropic.claude-fable-5-2`）、Codex + GPT-6.2 Astra（global、ultrafast）。
-  - Fable 5.2 はデータ保持モード `aws_review` 以上が必要。アカウントの US 3 リージョン（us-east-1、us-east-2、us-west-2）は既に `provider_data_share`（`aws_review` を満たす旧モード）。東京は `inherit` のまま変えない。
+  - Fable 5.2 はデータ保持モード `aws_review` 以上が必要。アカウントの US 3 リージョン（us-east-1、us-east-2、us-west-2）を `aws_review` に設定した（2026-12-10。それまでは旧モード `provider_data_share`）。東京は `inherit` のまま変えない。
   - 東京の隔離 VPC から us-east-1 の bedrock-runtime へは、リージョン間 PrivateLink のインターフェースエンドポイントで接続する。
 - **主の LLM の決め方（2026-12-09 決定）**：段階 1 で、3 候補を学習 38 の **検証データ** で比べて選ぶ。テストは見ない。
   - 各候補 2 探索 × 10 反復。選ぶ基準は、検証データでの主指標（§5.1）の 2 探索の中央値。差が 5% 未満なら、1 反復あたりの時間が短い方を選ぶ。
