@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from cfd.signals_v2 import peak
+from cfd.scenarios_v2 import APPROVED_PRODUCTION_RANGES
 from cfd.solver_v2 import Grid, HEIGHT
 from .run_pilot import CASES, CONFIGS, params
 from .acoustics import diagnostics
@@ -161,6 +162,7 @@ def analyze(directory):
     passed = (len(cases) == len(CASES) and all(all(row['gates'].values()) for row in cases.values()) and
               all(all(grid_gates[start].values()) for start in range(0, len(CASES), len(CONFIGS))))
     return clean(dict(passed=passed, by_lattice_speed={str(Grid().speed): passed}, solver_version=Grid().solver_version,
+                      design_version=params(0)['design_version'], approved_production_ranges=APPROVED_PRODUCTION_RANGES,
                       missing=sorted(set(range(len(CASES)))-cases.keys()), cases=cases,
                       grid_gates=grid_gates, comparisons=comparisons))
 
@@ -177,6 +179,8 @@ if __name__ == '__main__':
         return 'PASS' if value else 'FAIL'
     rows = [f'# Moving-road tunnel quality gate: {verdict(report["passed"])}', '',
             f'Matrix completeness: {verdict(not report["missing"])}. Missing: {report["missing"]}', '']
+    if report['approved_production_ranges'] is None:
+        rows.extend(['Production on hold: no shedding-qualified design range (separate from this grid gate).', ''])
     rows.extend(f'- Lattice speed {speed}: {verdict(status)}' for speed, status in report['by_lattice_speed'].items())
     for section, entries in [('Case', {idx: val['gates'] for idx,val in report['cases'].items()}),
                              ('Grid group', report['grid_gates'])]:

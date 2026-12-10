@@ -5,12 +5,13 @@ import pytest
 
 from cfd.assemble_v2 import assemble
 from cfd.run_scenario_v2 import FIELDS, generate
-from cfd.scenarios_v2 import SCALARS, manifest
+from cfd.scenarios_v2 import SCALARS, design_version, manifest
 from cfd.signals_v2 import classify
 from cfd.solver_v2 import Grid, PhysicalTunnel, geometry
 from pilot.analyze import analyze, order, summarize
 from pilot.acoustics import diagnostics
 from pilot.run_pilot import params
+from pilot.shedding import assess, compare_grid, record_summary, table
 
 
 def test_body_scales_in_metres():
@@ -27,6 +28,8 @@ def test_body_scales_in_metres():
 
 def test_repaired_design():
     report = manifest(Grid())
+    assert report['approved_production_ranges'] is None
+    assert report['design_version'] == design_version()
     assert not report['cross_split_shapes']
     split = report['splits']
     assert len(split['train_pool']) == 384
@@ -52,7 +55,7 @@ def test_split_contract(tmp_path):
     assemble(tmp_path, tmp_path, 'train_pool', 1, size)
     for name in ('train_pool.npz', 'forces_train_pool.npz'):
         with ZipFile(tmp_path/name) as archive:
-            assert archive.comment.decode() == Grid().solver_version
+            assert archive.comment.decode().splitlines() == [Grid().solver_version, f'design_version={design_version()}']
     with np.load(tmp_path/'train_pool.npz') as truth:
         assert set(truth) == {*FIELDS, *SCALARS, 'solid_mask','condition_id','flow_class','dt'}
         assert truth['condition_id'].dtype == np.int64 and truth['flow_class'].dtype == '<U10'
@@ -65,6 +68,9 @@ def test_split_contract(tmp_path):
         np.testing.assert_array_equal(force['cd'][0], case['cd'])
     np.savez(directory/'0001.npz', **dict(case, condition_id=1, solver_version='legacy'))
     with pytest.raises(ValueError, match='solver_version'):
+        assemble(tmp_path, tmp_path, 'train_pool', 2, size)
+    np.savez(directory/'0001.npz', **dict(case, condition_id=1, design_version='legacy'))
+    with pytest.raises(ValueError, match='design_version'):
         assemble(tmp_path, tmp_path, 'train_pool', 2, size)
 
 
@@ -107,6 +113,10 @@ def test_pilot_rejects_mixed_matrix(tmp_path):
     np.savez(tmp_path/'case-01.npz', **second)
     with pytest.raises(ValueError, match='case_config'):
         analyze(tmp_path)
+    np.savez(tmp_path/'case-01.npz', **dict(archive, case_index=1, case_config=1, resolution=2.,
+             sponge_cells=48, dx=.025, design_version='legacy'))
+    with pytest.raises(ValueError, match='design_version'):
+        analyze(tmp_path)
     np.savez(tmp_path/'case-59.npz', **archive)
     with pytest.raises(ValueError, match='unexpected pilot archives'):
         analyze(tmp_path)
@@ -120,3 +130,39 @@ def test_acoustic_power_and_phase():
     assert report['old_band'] == pytest.approx(.5, rel=.001)
     assert report['pressure_degrees'][1] == pytest.approx(90., abs=.02)
     assert report['wake_st'][0] == pytest.approx(.25, rel=.001)
+
+
+def test_shedding_map_requires_all_four_signals_and_stationarity():
+    times = np.arange(801)*.2
+    records = np.tile(np.sin(2*np.pi*.2*times)[:, None], (1, 5))
+    bounds = [.99, 1.01, .1]
+    assert assess(records, .2, True, bounds)['robust']
+    assert not assess(records, .2, False, bounds)['robust']
+    assert not assess(records, .2, True, [.96, 1., .1])['robust']
+    records[:, 3] = np.cos(2*np.pi*.24*times)
+    assert not assess(records, .2, True, bounds)['agree']
+    records[:, 3] = 2.
+    assert not assess(records, .2, True, bounds)['robust']
+
+
+def test_grid_check_requires_two_robust_matched_records():
+    coarse = dict(index=1, reynolds=300, gap=.1, angle=25, cs=0., solver_version='s', design_version='d',
+                  resolution=1.5, robust=True, st=np.full(4,.2))
+    medium = dict(coarse, resolution=2.)
+    assert compare_grid(coarse, medium)[0]
+    assert not compare_grid(coarse, dict(medium, st=medium['st']*1.04))[0]
+    assert not compare_grid(coarse, dict(medium, robust=False))[0]
+    with pytest.raises(ValueError, match='cs'):
+        compare_grid(coarse, dict(medium, cs=.12))
+
+
+def test_stationary_suffix_and_incomplete_map(tmp_path):
+    with pytest.raises(ValueError, match='incomplete coarse'):
+        table(tmp_path)
+    samples = np.ones((1200, 5))
+    samples[:400, 0] = 2.
+    summary = record_summary(dict(samples=samples, start=450, settled=False, interval=.2, bounds=[1., 1., .05]))
+    assert summary['settled'] and summary['start_time'] == pytest.approx(135.)
+    assert not summary['robust']
+    np.testing.assert_allclose(summary['probe_rms'], 1.)
+    np.testing.assert_allclose(summary['fluctuation_rms'], 0.)

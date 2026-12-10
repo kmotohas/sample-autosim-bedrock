@@ -9,10 +9,12 @@ from time import perf_counter
 import numpy as np
 
 from cfd.run_scenario_v2 import generate
+from cfd.scenarios_v2 import (APPROVED_PRODUCTION_RANGES, CLEARANCE, RE_PER_SPEED, SLANT_ID, SLANT_OOD,
+                              SPEED_ID, SPEED_OOD, design_version)
 from cfd.solver_v2 import Grid, PhysicalTunnel
 
-CORNERS = [corner for corner in product((10., 50.), (0., 40.), (.10, .25))
-           if corner not in {(10., 40., .10), (50., 0., .25)}]
+CORNERS = [corner for index, corner in enumerate(product((SPEED_ID[0], SPEED_OOD[1]),
+           (SLANT_ID[0], SLANT_OOD[1]), CLEARANCE)) if index not in (2, 5)]
 CONFIGS = [(1.5, 1., 1.), (2., 1., 1.), (3., 1., 1.), (2., 1.5, 1.), (2., 1., 1.5)]
 CASES = list(product(range(len(CORNERS)), (.020,), CONFIGS))
 
@@ -20,7 +22,7 @@ CASES = list(product(range(len(CORNERS)), (.020,), CONFIGS))
 def params(corner):
     speed, angle, clearance = CORNERS[corner]
     return dict(inflow_speed=speed, slant_angle=angle, ground_clearance=clearance,
-                reynolds_number=20*speed, condition_id=corner)
+                reynolds_number=RE_PER_SPEED*speed, condition_id=corner, design_version=design_version())
 
 
 def benchmark_config(config):
@@ -54,12 +56,15 @@ if __name__ == '__main__':
     parser.add_argument('--out-dir', type=Path)
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--bench', action='store_true')
+    parser.add_argument('--diagnostic-only', action='store_true', help='explicitly run an unqualified legacy corner')
     parser.add_argument('--min-st', type=float, default=.05)
     parser.add_argument('--cadence', type=float, default=.3)
     args = parser.parse_args()
     if args.bench:
         benchmark()
     else:
+        if APPROVED_PRODUCTION_RANGES is None and not (args.smoke or args.diagnostic_only):
+            parser.error('no shedding-qualified range; do not submit a pilot array. For a deliberate control use --diagnostic-only')
         if args.index is None or not 0 <= args.index < len(CASES) or args.out_dir is None:
             parser.error(f'supply --out-dir and index in [0,{len(CASES)-1}]')
         corner, inlet, (resolution, height, outlet) = CASES[args.index]

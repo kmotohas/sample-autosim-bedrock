@@ -1,5 +1,10 @@
 # Moving-road tunnel pilot
 
+**Submission on hold after the shedding map.** No production Reynolds/clearance/slant range is qualified.
+Do not submit the previously prepared 30-child Batch array. The commands below describe its historical
+design and local smoke checks; non-smoke pilot and production CLIs now require `--diagnostic-only`
+to run an unqualified control. See the shedding map in `AUDIT.md` for the 30 individual observations.
+
 Run from the `sim` package directory. The setting is a closed vehicle tunnel, not
 unconfined flow. Do not generate production data until a validated lattice speed
 and cadence have been selected. The smoke mode is deliberately not scientific.
@@ -13,15 +18,13 @@ taskset -c 0,1 uv run python -m pilot.run_pilot --index 0 --smoke --out-dir .ver
 uv run python -m pilot.analyze --in-dir .verify/smoke --out-dir .verify/smoke-report
 ```
 
-Batch: use the rebuilt solver image, `MODE=pilot`, a fresh `RUN_ID`, 30 array
-children (0–29), and no `CASE_LIST`. The image entry point uploads the result of
-each child. See [the audit](AUDIT.md) for submission resources and timeout. For
-a local/shared filesystem the equivalent commands are below; use `--index N`
-if the array index environment variable is absent.
+Historical Batch configuration (not approved): `MODE=pilot`, a fresh `RUN_ID`, 30
+array children (0–29), and no `CASE_LIST`. For an intentional local control, use
+the commands below, replacing `--index 0` with the intended control index.
 
 ```
-uv run python -m pilot.run_pilot --out-dir /results/pilot-v3
-uv run python -m pilot.analyze --in-dir /results/pilot-v3 --out-dir /results/report-v3
+uv run python -m pilot.run_pilot --diagnostic-only --index 0 --out-dir /results/diagnostic-control
+uv run python -m pilot.analyze --in-dir /results/diagnostic-control --out-dir /results/diagnostic-report
 ```
 
 `pilot.json` contains the numerical evidence; `pilot.md` labels the decisions.
