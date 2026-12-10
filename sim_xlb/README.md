@@ -23,6 +23,8 @@ JAX_PLATFORMS=cuda uv run --project sim_xlb --frozen --extra gpu python -m sim_x
 
 In an existing GPU Batch job definition using this image, keep its default entrypoint. Set `MODE=validate|map|scenario`, `DATA_BUCKET`, `RUN_ID` and array size as above. For map and scenario also supply `COLLISION`; for scenario supply `SPLIT` and `DIAGNOSTIC_ONLY=1`. Scenario array size is the split cardinality (384/32/64/32/32 respectively). Use distinct run IDs for different collision choices. Successful files go to `s3://$DATA_BUCKET/runs/$RUN_ID/scenarios/$MODE/`. No resources are provisioned by this package.
 
+The cylinder domain study is a **separate** 25-child validation array on the updated image: keep the default entrypoint, set `MODE=validate`, `VALIDATE_INDEX_OFFSET=28`, and a fresh `RUN_ID` plus `DATA_BUCKET`. Batch children 0–24 then write absolute case IDs **28–52**. An explicit CLI `--index` is always absolute and ignores the offset. `python -m sim_xlb.report domain "$OUT/validate"` reads only these 25 rows; `report validate` still reads only the original 28. See the validation note for the matrix, estimated GPU time, and interpretation.
+
 ## Integration boundary
 
 The shared assembler **explicitly rejects** any solver other than the NumPy solver and any smoke or nonstationary records. Correctly shaped files with the genuine XLB ID therefore cannot be assembled by its current CLI. Do not spoof the ID, swap modules, or disable stationarity. Proposed upstream change: accept an explicitly selected solver ID, validate every child against it and write it to the split's ZIP comment; retain the NumPy default and other gates. Until then, use XLB files only as private diagnostic outputs.
