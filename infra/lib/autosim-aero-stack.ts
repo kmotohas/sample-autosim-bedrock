@@ -108,9 +108,15 @@ export class AutoSimAeroStack extends cdk.Stack {
     // Global profile: source-Region model + Region-less global model (aws:RequestedRegion "unspecified").
     // Geographic profiles (jp., us., ...) route inside their geography, so the model ARN keeps a Region wildcard.
     const invokeActions = ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'];
-    const profileArnOf = (id: string) => `arn:aws:bedrock:${region}:${account}:inference-profile/${id}`;
-    const bedrockAccess = (id: string, sid: string) => {
-      const arn = profileArnOf(id);
+    // A geographic profile outside this Region (e.g. us.*) is written "<region>/<profile-id>" in context.
+    const splitProfile = (spec: string) => (spec.includes('/') ? spec.split('/') as [string, string] : [region, spec]);
+    const profileArnOf = (spec: string) => {
+      const [home, id] = splitProfile(spec);
+      return `arn:aws:bedrock:${home}:${account}:inference-profile/${id}`;
+    };
+    const bedrockAccess = (spec: string, sid: string) => {
+      const arn = profileArnOf(spec);
+      const id = splitProfile(spec)[1];
       const model = id.replace(/^(global|us|eu|apac|jp|au|ca|us-gov)\./, '');
       const isGlobal = id.startsWith('global.');
       const viaProfile = { 'bedrock:InferenceProfileArn': arn };
@@ -132,6 +138,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     const profileArn = profileArnOf(profileId);
     const bedrockStatements = bedrockAccess(profileId, 'Invoke');
     const experimentProfiles = props.experimentProfileIds.filter((id) => id !== profileId);
+    const remoteRegions = [...new Set(experimentProfiles.filter((spec) => spec.includes('/')).map((spec) => spec.split('/')[0]))];
     const experimentBedrock = experimentProfiles.flatMap((id, n) => bedrockAccess(id, `Experiment${n}`));
     // Codex calls Bedrock's OpenAI-compatible Responses API, which also authorizes the account's default project.
     if (props.experimentProfileIds.some((id) => id.includes('.openai.'))) {
@@ -157,9 +164,15 @@ export class AutoSimAeroStack extends cdk.Stack {
     interfaceEndpoint('EcrDockerEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER);
     interfaceEndpoint('LogsEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS);
     const bedrockEndpoint = interfaceEndpoint('BedrockRuntimeEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME);
-    for (const statement of [...bedrockStatements, ...experimentBedrock]) {
-      const forEndpoint = statement.copy({ principals: [new iam.AnyPrincipal()] });
-      bedrockEndpoint.addToPolicy(forEndpoint);
+    // Cross-Region PrivateLink to bedrock-runtime in each remote profile Region (traffic stays on the AWS network).
+    const remoteBedrockEndpoints = remoteRegions.map((remote) => vpc.addInterfaceEndpoint(`BedrockRuntime-${remote}`, {
+      service: new ec2.InterfaceVpcEndpointService(`com.amazonaws.${remote}.bedrock-runtime`, 443),
+      serviceRegion: remote, subnets: isolated, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
+    }));
+    for (const endpoint of [bedrockEndpoint, ...remoteBedrockEndpoints]) {
+      for (const statement of [...bedrockStatements, ...experimentBedrock]) {
+        endpoint.addToPolicy(statement.copy({ principals: [new iam.AnyPrincipal()] }));
+      }
     }
 
     // Workloads may talk HTTPS to the endpoints and to S3 (gateway prefix list) only.

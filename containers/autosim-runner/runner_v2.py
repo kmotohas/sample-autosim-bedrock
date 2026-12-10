@@ -13,12 +13,19 @@ from urllib.parse import urlsplit
 from build_app import DATASET, build
 
 MODELS = {'claude-opus': 'global.anthropic.claude-opus-5-5',
-          'claude-fable': 'global.anthropic.claude-fable-5-2',
+          'claude-fable': 'us.anthropic.claude-fable-5-2',
           'codex-astra': 'global.openai.gpt-6.2-astra'}
+
+
+# Agents served by a geographic profile outside the job's Region call that Region's bedrock-runtime
+# (reached through a cross-Region VPC endpoint). Fable 5.2 runs on the US profile, where the account's
+# data-retention mode permits it; the job Region (ap-northeast-1) stays at its default.
+REGIONS = {'claude-fable': 'us-east-1'}
 
 
 def configure(agent, region, effort, app, home):
     model = MODELS[agent]
+    region = REGIONS.get(agent, region)
     harness = agent.split('-')[0]
     if effort not in ('low', 'medium', 'high', 'xhigh'):
         raise ValueError('unsupported effort')
