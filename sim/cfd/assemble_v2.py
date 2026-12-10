@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 
 from .run_scenario_v2 import FIELDS
-from .scenarios_v2 import SCALARS, SIZES
+from .scenarios_v2 import SCALARS, SIZES, design_version
 from .solver_v2 import Grid
 
 
@@ -22,6 +22,8 @@ def assemble(directory, output, split, size=None, frames=160):
         with np.load(path) as row:
             if 'solver_version' not in row or row['solver_version'].item() != version:
                 raise ValueError(f'{path}: incompatible solver_version')
+            if 'design_version' not in row or row['design_version'].item() != design_version():
+                raise ValueError(f'{path}: incompatible design_version')
     output.mkdir(exist_ok=True, parents=True)
     truth = {**{key: ('<f4', (frames, *shape)) for key in FIELDS}, 'solid_mask': ('<f4', shape),
              **{key: ('<f8', ()) for key in (*SCALARS, 'dt')},
@@ -30,7 +32,7 @@ def assemble(directory, output, split, size=None, frames=160):
     with tempfile.TemporaryDirectory(dir=output) as temp:
         for name, schema in [(split, truth), ('forces_'+split, {**forces, 'condition_id': ('<i8', ())})]:
             with ZipFile(Path(temp)/(name+'.npz'), 'w', ZIP_DEFLATED, allowZip64=True) as archive:
-                archive.comment = version.encode('ascii')
+                archive.comment = f'{version}\ndesign_version={design_version()}'.encode('ascii')
                 for key, (dtype, tail) in schema.items():
                     with archive.open(key+'.npy', 'w', force_zip64=True) as member:
                         np.lib.format.write_array_header_2_0(member, dict(descr=dtype, fortran_order=False,

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import numpy as np
 
-from .scenarios_v2 import SIZES, design
+from .scenarios_v2 import APPROVED_PRODUCTION_RANGES, RE_PER_SPEED, SIZES, design
 from .signals_v2 import classify, peak, stationary
 from .solver_v2 import Grid, HEIGHT, PhysicalTunnel
 
@@ -81,8 +81,11 @@ def main():
     parser.add_argument('--max-blocks', type=int, default=24)
     parser.add_argument('--resolution', type=float, default=2.)
     parser.add_argument('--lattice-speed', type=float, default=Grid().speed)
-    parser.add_argument('--re-per-speed', type=float, default=20.)
+    parser.add_argument('--re-per-speed', type=float, default=RE_PER_SPEED)
+    parser.add_argument('--diagnostic-only', action='store_true', help='explicitly run one unqualified design control')
     args = parser.parse_args()
+    if APPROVED_PRODUCTION_RANGES is None and not args.diagnostic_only:
+        parser.error('production is on hold: no shedding-qualified range. For a deliberate control use --diagnostic-only')
     if args.index is None or not 0 <= args.index < SIZES[args.split]:
         parser.error('index outside split')
     grid = Grid(args.resolution, args.lattice_speed)
