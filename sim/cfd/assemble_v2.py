@@ -11,18 +11,20 @@ from .scenarios_v2 import SCALARS, SIZES, design_version
 from .solver_v2 import Grid
 
 
-def assemble(directory, output, split, size=None, frames=160):
+def assemble(directory, output, split, size=None, frames=160, solver_id=None, design_id=None):
+    """solver_id/design_id: the exact IDs every child must carry (default: the NumPy reference)."""
     size = SIZES[split] if size is None else size
     paths = [directory/split/f'{index:04d}.npz' for index in range(size)]
     offset = sum(list(SIZES.values())[:list(SIZES).index(split)])
     with np.load(paths[0]) as first:
         shape = first['solid_mask'].shape
-    version = Grid().solver_version
+    version = solver_id or Grid().solver_version
+    design = design_id or design_version()
     for path in paths:
         with np.load(path) as row:
             if 'solver_version' not in row or row['solver_version'].item() != version:
                 raise ValueError(f'{path}: incompatible solver_version')
-            if 'design_version' not in row or row['design_version'].item() != design_version():
+            if 'design_version' not in row or row['design_version'].item() != design:
                 raise ValueError(f'{path}: incompatible design_version')
     output.mkdir(exist_ok=True, parents=True)
     truth = {**{key: ('<f4', (frames, *shape)) for key in FIELDS}, 'solid_mask': ('<f4', shape),
@@ -32,7 +34,7 @@ def assemble(directory, output, split, size=None, frames=160):
     with tempfile.TemporaryDirectory(dir=output) as temp:
         for name, schema in [(split, truth), ('forces_'+split, {**forces, 'condition_id': ('<i8', ())})]:
             with ZipFile(Path(temp)/(name+'.npz'), 'w', ZIP_DEFLATED, allowZip64=True) as archive:
-                archive.comment = f'{version}\ndesign_version={design_version()}'.encode('ascii')
+                archive.comment = f'{version}\ndesign_version={design}'.encode('ascii')
                 for key, (dtype, tail) in schema.items():
                     with archive.open(key+'.npy', 'w', force_zip64=True) as member:
                         np.lib.format.write_array_header_2_0(member, dict(descr=dtype, fortran_order=False,
@@ -55,5 +57,7 @@ if __name__ == '__main__':
     parser.add_argument('--out-dir', type=Path, required=True)
     parser.add_argument('--split', choices=SIZES, required=True)
     parser.add_argument('--frames', type=int, default=160)
+    parser.add_argument('--solver-id', help='required solver_version of every child (default: NumPy reference)')
+    parser.add_argument('--design-id', help='required design_version of every child (default: scenarios_v2)')
     args = parser.parse_args()
-    assemble(args.in_dir, args.out_dir, args.split, frames=args.frames)
+    assemble(args.in_dir, args.out_dir, args.split, frames=args.frames, solver_id=args.solver_id, design_id=args.design_id)
