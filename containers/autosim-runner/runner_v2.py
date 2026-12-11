@@ -93,7 +93,7 @@ def main():
         order = stage / 'condition_order.json'
         selected = json.loads(order.read_text())[:size]
         order_hash = hashlib.sha256(order.read_bytes()).hexdigest()
-        build(stage / 'train_pool.npz', stage / 'val.npz', order, size, app)
+        build(stage / 'train_pool.npz', stage / 'val.npz', order, size, app, legacy.WORK / 'data' / DATASET)
     harness, model = configure(agent, os.environ['AWS_REGION'], effort, app, legacy.HOME)
     isolated = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--unshare-net', 'true'], capture_output=True)
     versions = {tool: subprocess.check_output([tool, '--version'], text=True).strip()

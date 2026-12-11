@@ -63,13 +63,23 @@ def prepare(train_pool, val, order, size, stage):
         shutil.copyfile(Path(__file__).with_name('metric.py'), stage / 'metric.py')
 
 
-def build(train_pool, val, order, size, app):
+def build(train_pool, val, order, size, app, data_dir=None):
+    """data_dir: where trajectories.npz lives (default: beside the app as <app>-data).
+
+    AutoSim hashes every file of an application directory with a whole-file read at run start, and
+    Node cannot read a file of 2 GiB or more, so the trajectories are referenced in place with
+    --data-root instead of being copied into the app. The data root stays hidden from the agent.
+    """
     app = Path(app).resolve()
+    data_dir = Path(data_dir).resolve() if data_dir else app.with_name(app.name + '-data')
     app.parent.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=app.parent) as temp:
         stage = Path(temp)
         prepare(train_pool, val, order, size, stage)
-        command = ['autosim', 'problem', 'new', '--data', str(stage / 'trajectories.npz'),
+        data = data_dir / 'trajectories.npz'
+        shutil.move(stage / 'trajectories.npz', data)
+        command = ['autosim', 'problem', 'new', '--data', str(data), '--data-root',
                    '--draft', str(stage / 'draft.json'), '--out', str(app)]
         subprocess.run([*command, '--check'], check=True)
         subprocess.run(command, check=True, env={**os.environ, 'AUTOSIM_INTERNAL_STATIC_FIELDS': '1'})
