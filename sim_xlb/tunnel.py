@@ -33,6 +33,7 @@ class Case:
     ramp: float = 5.
     collision: str = 'bgk'
     lateral_freestream: bool = False
+    front: float = 1.2
 
     @property
     def viscosity(self):
@@ -50,7 +51,7 @@ def surface(case, xpos, ypos):
         return np.hypot(xpos-case.center[0], ypos-case.center[1])-case.reference/2
     if case.kind != 'vehicle':
         return np.ones(np.broadcast_shapes(xpos.shape, ypos.shape))
-    along, above = xpos-1.2, ypos-case.clearance
+    along, above = xpos-case.front, ypos-case.clearance
     nose = .3*(np.hypot(np.minimum(along-.35, 0.)/.35, (above-.3)/.3)-1.)
     roof = .6-np.maximum(0., along-1.3)*np.tan(np.deg2rad(case.angle))
     return np.maximum(np.maximum(nose, above-roof), along-1.8)
