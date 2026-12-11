@@ -38,8 +38,10 @@ def dispatch(env, client, root):
                 name = PurePosixPath(item['Key']).name
                 if name.endswith('.npz') and name[:-4].isdigit():
                     client.download_file(bucket, item['Key'], str(raw/name))
+        ids = [arg for key, flag in (('SOLVER_ID', '--solver-id'), ('DESIGN_ID', '--design-id'))
+               if env.get(key) for arg in (flag, env[key])]
         subprocess.run([sys.executable, '-m', 'cfd.assemble_v2', '--in-dir', str(root/'raw'), '--out-dir', str(out),
-                        '--split', split], check=True, cwd='/app/sim')
+                        '--split', split, *ids], check=True, cwd='/app/sim')
         if split == 'train_pool':
             import json
             import numpy as np

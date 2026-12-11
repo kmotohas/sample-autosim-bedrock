@@ -16,7 +16,7 @@ class Record(Tunnel):
         case = self.case
         rho, velocity = self.moments(populations)
         if case.kind == 'vehicle':
-            positions = 3.+case.reference*np.array([.5,1.,2.])
+            positions = case.front+1.8+case.reference*np.array([.5,1.,2.])
             level = case.clearance+.3
         else:
             positions = case.center[0]+case.reference*np.array([1.5,2.,3.])
