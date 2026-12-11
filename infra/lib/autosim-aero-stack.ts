@@ -391,7 +391,8 @@ export class AutoSimAeroStack extends cdk.Stack {
     });
     // Root volumes use EBS encryption with the AWS managed key: Batch launches instances through
     // Auto Scaling, whose service-linked role would otherwise need grants on the project CMK.
-    const gpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, `GpuEnv${props.maxGpuVcpus}`, {
+    // Fixed logical ID: an EC2 CE updates maxvCpus in place (no replacement, running jobs keep going).
+    const gpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, 'GpuEnv64', {
       ...network,
       // Several single-GPU types: Tokyo often lacks g6 capacity in a given AZ.
       instanceTypes: ['g6.xlarge', 'g6.2xlarge', 'g6e.xlarge', 'g5.xlarge', 'g5.2xlarge', 'g4dn.xlarge', 'g4dn.2xlarge'].map((t) => new ec2.InstanceType(t)),

@@ -7,7 +7,7 @@
     "maxSolverVcpus": 256,
     "retainData": true,
     "experimentProfileIds": ["global.anthropic.claude-opus-5-5", "us-east-1/us.anthropic.claude-fable-5-2", "global.openai.gpt-6.2-astra"],
-    "maxGpuVcpus": 64,
+    "maxGpuVcpus": 512,
     "@aws-cdk/aws-iam:minimizePolicies": true,
     "@aws-cdk/core:checkSecretUsage": true,
     "@aws-cdk/aws-s3:serverAccessLogsUseBucketPolicy": true,
