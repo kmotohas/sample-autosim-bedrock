@@ -16,6 +16,9 @@ def main():
     module = {'scenario':'run_scenario','map':'map','validate':'validate','upstream':'upstream'}[mode]
     with TemporaryDirectory() as scratch:
         sys.argv = [module,'--out',scratch]
+        # Re-run one case as a plain job: Batch strips user-set AWS_BATCH_* variables.
+        if os.environ.get('CASE_INDEX'):
+            sys.argv += ['--index',os.environ['CASE_INDEX']]
         if mode=='scenario':
             # Production KBC trajectories; UPSTREAM_H must be the value chosen by the upstream gate.
             sys.argv += ['--split',os.environ['SPLIT'],'--collision',os.environ.get('COLLISION','kbc'),
