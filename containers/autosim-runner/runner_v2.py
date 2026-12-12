@@ -61,10 +61,14 @@ def records(path):
 
 def telemetry(bundle):
     calls = records(bundle / 'call_usage.jsonl')
+    # Some calls (e.g. a timed-out agent call) record no usage; sum the rest and count the gaps.
+    keys = ('cachedInputTokens', 'inputTokens', 'outputTokens')
+    counted = [call for call in calls if all(call.get(key) is not None for key in keys)]
     def total(key):
-        return sum(call[key] for call in calls) if calls and all(call.get(key) is not None for call in calls) else None
+        return sum(call[key] for call in counted) if counted else None
     cached, inputs = total('cachedInputTokens'), total('inputTokens')
-    return {'usageCalls': len(calls), 'tokens': {'cachedInput': cached, 'output': total('outputTokens'),
+    return {'usageCalls': len(calls), 'usageCallsWithoutTokens': len(calls) - len(counted),
+            'tokens': {'cachedInput': cached, 'output': total('outputTokens'),
             'uncachedInput': inputs - cached if cached is not None and inputs is not None else None},
             'iterationTimesMs': [{'iteration': event['iteration'], **event['timingMs']}
                                  for event in records(bundle / 'trace.jsonl') if event.get('timingMs')]}

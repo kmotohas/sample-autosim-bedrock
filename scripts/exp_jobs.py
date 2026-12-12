@@ -40,10 +40,19 @@ def safe(value):
     return str(value)
 
 
+OPTS = {}
+
+
 def submit(name, queue, definition, env, depends=(), array=None, timeout=None, memory_gib=None):
     overrides = {'environment': [{'name': k, 'value': str(v)} for k, v in env.items()]}
+    memory_gib, timeout = memory_gib or OPTS.get('memory_gib'), timeout or OPTS.get('timeout')
+    resources = []
     if memory_gib:
-        overrides['resourceRequirements'] = [{'type': 'MEMORY', 'value': str(int(memory_gib * 1024))}]
+        resources.append({'type': 'MEMORY', 'value': str(int(memory_gib * 1024))})
+    if OPTS.get('vcpus'):
+        resources.append({'type': 'VCPU', 'value': str(OPTS['vcpus'])})
+    if resources:
+        overrides['resourceRequirements'] = resources
     args = ['batch', 'submit-job', '--job-name', safe(name)[:128], '--job-queue', queue,
             '--job-definition', definition, '--container-overrides', json.dumps(overrides)]
     if depends:
@@ -81,7 +90,11 @@ def main():
     p.add_argument('--effort', default='high')
     p.add_argument('--memory-gib', type=float)
     p.add_argument('--depends', nargs='*', default=[])
+    p.add_argument('--timeout-hours', type=float, help='attempt timeout override')
+    p.add_argument('--vcpus', type=int, help='vCPU override (Fargate: must pair with a valid memory size)')
     a = p.parse_args()
+    OPTS.update(memory_gib=a.memory_gib, vcpus=a.vcpus,
+                timeout=int(a.timeout_hours * 3600) if a.timeout_hours else None)
     if a.command == 'status':
         jobs = aws('batch', 'describe-jobs', '--jobs', a.exp, *a.rest)['jobs']
         for job in jobs:
