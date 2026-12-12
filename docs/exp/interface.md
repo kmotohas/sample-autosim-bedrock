@@ -64,3 +64,18 @@ AutoSim programs keep AutoSim's own signature `rollout(initial_window, scalars, 
 
 `exp/eval/score.py --truth <split>.npz --pred <pred.npz> --out <metrics.json>` computes every metric of
 plan §5 per window, then per condition (mean over its 4 starts), and writes both. It never imports method code.
+
+## 6. AutoSim search objective (E6 variant)
+
+`OBJECTIVE=main` (default) ranks candidates by `valMainVrmse`. `OBJECTIVE=e6` (`exp_jobs.py search --objective e6`) ranks by `valE6`, computed on validation windows only (`exp_autosim/metric.py:e6`):
+
+```
+valE6 = main + 1.0 * wake + 0.25 * min(3, |log10 K|)
+```
+
+- `main`: fluid-cell velocity vRMSE, mean of steps 33–64 (as `valMainVrmse`).
+- `wake`: the same vRMSE restricted to fluid cells downstream of the body's rear end.
+- `K`: predicted ÷ true wake fluctuation kinetic energy over steps 1–64 (per-cell time variance of u and v, time mean removed, averaged over wake cells).
+- Weights: the wake term has the same units as `main`, so weight 1. A factor-2 error in K costs 0.075, comparable to the main metric of a good stage-1 program (0.03–0.2). The cap of 3 decades keeps a frozen forecast (K ≈ 0) at 0.75 instead of a value set by the floor.
+
+The objective is recorded as `objective` in `job-manifest.json`.

@@ -86,6 +86,7 @@ def main():
     for flag in ('train-size', 'iterations', 'seed'):
         p.add_argument('--' + flag, type=int)
     p.add_argument('--lr')
+    p.add_argument('--objective', choices=('main', 'e6'), default='main')
     p.add_argument('--width', type=int)
     p.add_argument('--effort', default='high')
     p.add_argument('--memory-gib', type=float)
@@ -121,7 +122,7 @@ def main():
     elif a.command == 'search':
         label = safe(a.label)
         submit(f'{exp}-search-{label}', cpu, o['OutAutoSimSearchJobDef'], {
-            'AGENT': a.agent, 'TRAIN_SIZE': a.train_size, 'ITERATIONS': a.iterations, 'AGENT_EFFORT': a.effort,
+            'AGENT': a.agent, 'TRAIN_SIZE': a.train_size, 'ITERATIONS': a.iterations, 'AGENT_EFFORT': a.effort, 'OBJECTIVE': a.objective,
             'DATA_URI': f'{base}/data/', 'OUT_URI': f'{base}/autosim/{label}/'}, a.depends, memory_gib=a.memory_gib)
     elif a.command == 'program':
         label = safe(a.label)

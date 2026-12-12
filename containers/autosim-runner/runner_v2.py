@@ -83,6 +83,7 @@ def main():
     if size < 1 or not 0 < iterations <= 50:
         raise ValueError('expected positive training size and 1..50 iterations')
     effort = os.getenv('AGENT_EFFORT', 'high')
+    objective = os.getenv('OBJECTIVE', 'main')
     source, source_key = prefix(os.environ['DATA_URI'])
     bucket, key = prefix(os.environ['OUT_URI'])
     project = legacy.WORK / 'project'
@@ -97,7 +98,7 @@ def main():
         order = stage / 'condition_order.json'
         selected = json.loads(order.read_text())[:size]
         order_hash = hashlib.sha256(order.read_bytes()).hexdigest()
-        build(stage / 'train_pool.npz', stage / 'val.npz', order, size, app, legacy.WORK / 'data' / DATASET)
+        build(stage / 'train_pool.npz', stage / 'val.npz', order, size, app, legacy.WORK / 'data' / DATASET, objective)
     harness, model = configure(agent, os.environ['AWS_REGION'], effort, app, legacy.HOME)
     isolated = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--unshare-net', 'true'], capture_output=True)
     versions = {tool: subprocess.check_output([tool, '--version'], text=True).strip()
@@ -114,7 +115,7 @@ def main():
     finally:
         stop.set()
         watcher.join()
-    manifest = dict(agent=agent, model=model, tier='ultrafast' if harness == 'codex' else None,
+    manifest = dict(agent=agent, objective=objective, model=model, tier='ultrafast' if harness == 'codex' else None,
                     effort=effort, iterations=iterations, trainSize=size, conditionIds=selected,
                     orderSha256=order_hash, versions=versions, autosimExitCode=code,
                     searchSeconds=time.monotonic()-start, agentIsolation='container-only' if isolated.returncode else 'bwrap',

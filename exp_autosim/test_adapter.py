@@ -143,3 +143,17 @@ def test_telemetry(tmp_path):
     report = telemetry(tmp_path)
     assert report['tokens'] == {'cachedInput': 4, 'uncachedInput': 10, 'output': 5}
     assert report['iterationTimesMs'][0]['eval'] == 7
+
+
+def test_e6_objective():
+    from metric import e6
+    rng = np.random.default_rng(0)
+    ny, nx = 12, 20
+    solid = np.zeros((ny, nx), bool)
+    solid[2:5, 4:7] = True
+    sample = {'static_fields': solid[..., None].astype('f4'), 'scalars': np.array([20.])}
+    truth = rng.normal(size=(64, ny, nx, 3)) * ~solid[None, ..., None]
+    assert e6(truth, truth, sample, None) == 0.
+    frozen = np.repeat(truth[:1], 64, 0)
+    score = e6(frozen, truth, sample, None)
+    assert score > main_vrmse(frozen, truth, sample, None) + 0.75 - 1e-9  # KE term capped at 3 decades
