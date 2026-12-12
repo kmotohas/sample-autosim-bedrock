@@ -447,7 +447,8 @@ export class AutoSimAeroStack extends cdk.Stack {
     const searchJob = new batch.EcsJobDefinition(this, 'AutoSimSearchJobDef', {
       container: new batch.EcsFargateContainerDefinition(this, 'AutoSimSearchContainer', {
         ...common, image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
-        cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(150), jobRole: searchRole,
+        // 200 GiB (Fargate maximum): at TRAIN_SIZE 384 AutoSim needs ~62 GiB of eval scratch and keeps twice that free.
+        cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(200), jobRole: searchRole,
         environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6' },
         logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search' }),
       }),
