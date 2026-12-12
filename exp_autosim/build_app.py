@@ -25,8 +25,10 @@ def subset(ids, order, size):
     return [rows[value] for value in sequence[:size]]
 
 
-def draft(ny, nx):
-    return {'schema': 'autosim-problem/1', 'id': DATASET,
+def draft(ny, nx, objective='main'):
+    if objective not in ('main', 'e6'):
+        raise ValueError('objective must be main or e6')
+    spec = {'schema': 'autosim-problem/1', 'id': DATASET,
             'description': f'Confined moving-road vehicle tunnel, 6.4 m x 2.4 m, {nx} x {ny} cell centers. '
             'x right, y up. Velocity inlet, zero-gradient outlet, rolling road, free-slip ceiling, '
             'stationary bounce-back vehicle. Gauge pressure is Pa-like; solids contain zeros. dt in seconds.',
@@ -43,7 +45,15 @@ def draft(ny, nx):
                  'description': 'Fluid-cell velocity vRMSE, mean of steps 33–64.'}]}}
 
 
-def prepare(train_pool, val, order, size, stage):
+    if objective == 'e6':
+        spec['defaultMetric'] = 'valE6'
+        description = 'Minimize main + 1.0 * late wake vRMSE (steps 33-64, fluid cells downstream of the body) + 0.25 * min(3, abs(log10(predicted / true wake fluctuation KE over steps 1-64))).'
+        spec['goal']['criteria'] = [description]
+        spec['metrics']['functions'].append(dict(name='valE6', direction='lower', function='e6', unit='1', description=description))
+    return spec
+
+
+def prepare(train_pool, val, order, size, stage, objective='main'):
     with np.load(train_pool) as train, np.load(val) as valid:
         ids, val_ids = train['condition_id'], valid['condition_id']
         rows = subset(ids, order, size)
@@ -59,11 +69,11 @@ def prepare(train_pool, val, order, size, stage):
             arrays[key] = np.concatenate((first[rows], second))
         arrays['split'] = np.array(['train'] * size + ['val'] * len(val_ids))
         np.savez(stage / 'trajectories.npz', **arrays)
-        (stage / 'draft.json').write_text(json.dumps(draft(*arrays['solid_mask'].shape[-2:])))
+        (stage / 'draft.json').write_text(json.dumps(draft(*arrays['solid_mask'].shape[-2:], objective)))
         shutil.copyfile(Path(__file__).with_name('metric.py'), stage / 'metric.py')
 
 
-def build(train_pool, val, order, size, app, data_dir=None):
+def build(train_pool, val, order, size, app, data_dir=None, objective='main'):
     """data_dir: where trajectories.npz lives (default: beside the app as <app>-data).
 
     AutoSim hashes every file of an application directory with a whole-file read at run start, and
@@ -76,7 +86,7 @@ def build(train_pool, val, order, size, app, data_dir=None):
     data_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=app.parent) as temp:
         stage = Path(temp)
-        prepare(train_pool, val, order, size, stage)
+        prepare(train_pool, val, order, size, stage, objective)
         data = data_dir / 'trajectories.npz'
         shutil.move(stage / 'trajectories.npz', data)
         command = ['autosim', 'problem', 'new', '--data', str(data), '--data-root',
@@ -102,5 +112,6 @@ if __name__ == '__main__':
     for flag in ('train-pool', 'val', 'order', 'app'):
         parser.add_argument('--' + flag, required=True, type=Path)
     parser.add_argument('--train-size', required=True, type=int)
+    parser.add_argument('--objective', choices=('main', 'e6'), default='main')
     args = parser.parse_args()
-    build(args.train_pool, args.val, args.order, args.train_size, args.app)
+    build(args.train_pool, args.val, args.order, args.train_size, args.app, objective=args.objective)
