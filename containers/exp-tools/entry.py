@@ -55,7 +55,7 @@ def dispatch(env, client, root):
     if tool == 'make_inputs':
         path = out/'inputs.npz'
         run('make_inputs', '--truth', fetch('TRUTH_URI', 'truth.npz'), '--out', path)
-    elif tool in ('baseline', 'coarse_lbm'):
+    elif tool in ('baseline', 'coarse_lbm', 'hybrid'):
         src = fetch('INPUT_URI', 'split_inputs.npz')
         label = env.get('RUN_LABEL', 'default')
         if label in ('', '.', '..') or Path(label).name != label:
@@ -64,16 +64,23 @@ def dispatch(env, client, root):
             path = out/'split.npz'
             run('baselines.coarse_lbm', '--input', src, '--variant', env.get('VARIANT', 'eq'), '--run-label', label, '--out', path)
         else:
-            method = env['METHOD']
-            if method not in ('persistence', 'analog', 'pod'):
+            method = 'hybrid' if tool == 'hybrid' else env['METHOD']
+            if method not in ('persistence', 'analog', 'pod', 'hybrid'):
                 raise ValueError('unknown baseline')
             options = []
             if method != 'persistence':
                 options += ['--train', fetch('TRAIN_URI', 'train_pool.npz')]
-            if method == 'pod':
+                if 'TRAIN_SIZE' in env:
+                    options += ['--train-size', env['TRAIN_SIZE'], '--order', fetch('ORDER_URI', 'condition_order.json')]
+            if method in ('pod', 'hybrid'):
                 options += ['--val', fetch('VAL_URI', 'val.npz')]
-            run('baselines.run', method, '--input', src, '--out-root', out, '--run-label', label, '--seed', env.get('SEED', '0'), *options)
-            path = out/method/label/'split.npz'
+            options += ['--input', src, '--run-label', label, '--seed', env.get('SEED', '0')]
+            if method == 'hybrid':
+                path = out/'split.npz'
+                run('baselines.hybrid', '--out', path, *options)
+            else:
+                run('baselines.run', method, '--out-root', out, *options)
+                path = out/method/label/'split.npz'
     elif tool == 'score':
         path = out/'metrics.json'
         extra = ['--forces', fetch('FORCES_URI', 'forces.npz')] if 'FORCES_URI' in env else []

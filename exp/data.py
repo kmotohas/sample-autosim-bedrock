@@ -1,4 +1,5 @@
 """Shared interface v2 reader; map arrays to disk rather than loading a split into RAM."""
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +13,35 @@ FIELDS = ('velocity_x', 'velocity_y', 'pressure')
 SCALARS = ('inflow_speed', 'slant_angle', 'ground_clearance', 'reynolds_number')
 STARTS = (0, 24, 48, 72)
 H = 64
+
+
+class SelectedTrajectories:
+    """Redirect trajectory indices without copying a multi-GB field out of its mmap."""
+
+    def __init__(self, field, rows):
+        self.field, self.rows = field, rows
+        self.shape = (len(rows), *field.shape[1:])
+
+    def __getitem__(self, key):
+        row, *rest = key if isinstance(key, tuple) else (key,)
+        return self.field[(self.rows[row], *rest)]
+
+
+def training_subset(data, size, order_path):
+    ids = data['condition_id'].tolist()
+    if size is None:
+        return data, dict(train_size=len(ids), train_condition_ids=ids)
+    if not 0 < size <= len(ids):
+        raise ValueError('train-size exceeds available conditions or is not positive')
+    order = json.loads(Path(order_path).read_text())
+    if len(set(ids)) != len(ids) or sorted(order) != sorted(ids):
+        raise ValueError('condition order must be a permutation of the training IDs')
+    by_id = {ident: index for index, ident in enumerate(ids)}
+    selected = order[:size]
+    rows = np.array([by_id[ident] for ident in selected])
+    subset = {key: SelectedTrajectories(data[key], rows) for key in (*FIELDS, 'solid_mask')}
+    subset.update({key: data[key][rows] for key in (*SCALARS, 'dt', 'condition_id')})
+    return subset, dict(train_size=size, train_condition_ids=selected)
 
 
 @contextmanager

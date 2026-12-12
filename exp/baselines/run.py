@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from baselines.models import Analog, Persistence, PodAR, PodBasis
-from data import FIELDS, H, conditions, frames, inputs, mapped, windows
+from data import FIELDS, H, conditions, frames, inputs, mapped, training_subset, windows
 from eval.score import bounds, ranked
 
 
@@ -64,6 +64,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('method', choices=('persistence', 'analog', 'pod'))
     parser.add_argument('--train', type=Path)
+    parser.add_argument('--train-size', type=int)
+    parser.add_argument('--order', type=Path)
     parser.add_argument('--val', type=Path)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--out-root', type=Path, default=Path('predictions'))
@@ -76,10 +78,15 @@ def main():
         parser.error('analog and pod require --train; pod also requires --val')
     with ExitStack() as stack:
         train = stack.enter_context(mapped(args.train)) if args.method != 'persistence' else None
+        metadata = {}
+        if train is not None:
+            train, metadata = training_subset(train, args.train_size, args.order or args.train.with_name('condition_order.json'))
+        elif args.train_size is not None:
+            parser.error('persistence does not take --train-size')
         val = stack.enter_context(mapped(args.val)) if args.method == 'pod' else None
         model, extra = fit(args.method, train, val, args.seed, args.ranks, args.alphas)
         with inputs(args.input) as data:
-            write(model, data, args.out_root / args.method / args.run_label / (args.input.stem.removesuffix('_inputs') + '.npz'), dict(method=args.method, run_label=args.run_label, seed=args.seed, versions=dict(numpy=np.__version__, interface=2), **extra))
+            write(model, data, args.out_root / args.method / args.run_label / (args.input.stem.removesuffix('_inputs') + '.npz'), dict(method=args.method, run_label=args.run_label, seed=args.seed, versions=dict(numpy=np.__version__, interface=2), **metadata, **extra))
 
 
 if __name__ == '__main__':
