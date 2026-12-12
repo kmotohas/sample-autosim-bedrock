@@ -81,6 +81,7 @@ def worker(args):
                 raise ValueError('invalid candidate output')
             return np.ascontiguousarray(result[..., :2])
         record = measure('autosim', 'cpu', case, setup, 0., timed_call)
+        record.update(train_size=args.train_size, run_label=args.run_label, seed=args.seed)
         args.out.write_text(json.dumps(record, allow_nan=False))
         return
     begin = time.perf_counter()

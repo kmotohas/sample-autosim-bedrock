@@ -6,7 +6,7 @@ from time import perf_counter
 import jax
 import numpy as np
 
-from timing_protocol import elapsed, measure, window
+from exp.timing_protocol import elapsed, measure, window
 from .records import Record
 from .run_scenario import production_case
 from .tunnel import Case
@@ -28,7 +28,7 @@ def prepare(inputs, path, upstream_h):
              stride=stride, sample=json.dumps(sample), case=json.dumps(asdict(case)), version=tunnel.version)
 
 
-def benchmark(path):
+def benchmark(path, *, dry_run=False):
     begin = perf_counter()
     with np.load(path, allow_pickle=False) as saved:
         tunnel = Record(Case(**json.loads(str(saved['case']))))
@@ -44,6 +44,11 @@ def benchmark(path):
     def rollout():
         return tunnel._advance(state[0], steps, 64*stride, state[1])
     device = jax.devices()[0]
+    if dry_run:
+        result = jax.block_until_ready(rollout())[0]
+        if not np.isfinite(np.asarray(result)).all():
+            raise ValueError('nonfinite XLB dry run')
+        return dict(dry_run=True, backend=device.platform, lattice_steps=64*stride, window=sample)
     if device.platform != 'gpu':
         raise RuntimeError('GPU required for reported XLB timings')
     record = measure('xlb', 'cuda', sample, setup, upload, rollout, jax.block_until_ready,

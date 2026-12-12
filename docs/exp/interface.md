@@ -107,3 +107,7 @@ valE6 = main + 1.0 * wake + 0.25 * min(3, |log10 K|)
 - Weights: the wake term has the same units as `main`, so weight 1. A factor-2 error in K costs 0.075, comparable to the main metric of a good stage-1 program (0.03–0.2). The cap of 3 decades keeps a frozen forecast (K ≈ 0) at 0.75 instead of a value set by the floor.
 
 The objective is recorded as `objective` in `job-manifest.json`.
+
+## 8. E5 timing
+
+See [the timing protocol, submission commands and JSON schema](timing.md).

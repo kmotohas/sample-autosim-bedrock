@@ -33,7 +33,9 @@ def dispatch(env, client, root):
             from time_baseline import benchmark
             value = benchmark(env['METHOD'], fetch('INPUT_URI', 'inputs.npz'),
                               fetch('TRAIN_URI', 'train.npz') if 'TRAIN_URI' in env else None,
-                              fetch('VAL_URI', 'val.npz') if 'VAL_URI' in env else None)
+                              fetch('VAL_URI', 'val.npz') if 'VAL_URI' in env else None,
+                              int(env['TRAIN_SIZE']) if 'TRAIN_SIZE' in env else None,
+                              fetch('ORDER_URI', 'order.json') if 'ORDER_URI' in env else None, int(env.get('SEED', 0)))
         else:
             from timing_merge import merge
             bucket, prefix = location(env, 'TIMINGS_URI')

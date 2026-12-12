@@ -102,6 +102,13 @@ def rollout(*args):
         np.testing.assert_array_equal(data['pred'], np.repeat(frames[:, -1:, ..., :2], 64, 1).astype('float16'))
         assert data['start'].tolist() == list(STARTS)
         assert json.loads(str(data['meta_json']))['timing']['p95_seconds'] > 0
+    timing = tmp_path/'timing.json'
+    subprocess.run([sys.executable, HERE/'predict.py', '--timing', '--candidate', candidate, '--inputs', inputs,
+                    '--train-pool', train, '--order', order, '--train-size', '1', '--run-label', 'tiny',
+                    '--out', timing], check=True)
+    clock = json.loads(timing.read_text())
+    assert clock['window'] == dict(condition_id=33, start=0, dt=.25)
+    assert len(clock['samples_s']) == 20 and clock['run_label'] == 'tiny' and clock['median_s'] > 0
 
 
 @pytest.mark.skipif(not shutil.which('autosim'), reason='AutoSim CLI not installed')

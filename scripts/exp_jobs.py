@@ -184,7 +184,11 @@ def main():
         if a.command == 'timing-cpu':
             if a.method not in ('persistence', 'analog', 'pod', 'coarse_lbm', 'hybrid'):
                 p.error('choose a CPU baseline with --method')
-            env = dict(cpu_env, TOOL='timing', METHOD=a.method, INPUT_URI=inputs, OUT_URI=f'{raw}/{a.method}.json')
+            env = dict(cpu_env, TOOL='timing', METHOD=a.method, SEED=a.seed or 0, INPUT_URI=inputs, OUT_URI=f'{raw}/{a.method}.json')
+            if a.train_size is not None:
+                if a.method not in ('analog', 'pod', 'hybrid') or a.train_size < 1:
+                    p.error('--train-size applies only to a fitted baseline and must be positive')
+                env.update(TRAIN_SIZE=a.train_size, ORDER_URI=f'{base}/data/condition_order.json')
             if a.method in ('analog', 'pod', 'hybrid'):
                 env['TRAIN_URI'] = f'{base}/data/train_pool.npz'
             if a.method in ('pod', 'hybrid'):
@@ -197,7 +201,7 @@ def main():
             candidate = a.candidate or reported_candidate(f'{base}/autosim/{label}/run/')
             submit(f'{exp}-time-autosim', cpu, o['OutAutoSimProgramJobDef'], dict(cpu_env, MODE='timing',
                    RUN_LABEL=label, CANDIDATE_URI=candidate, DATA_URI=f'{base}/data/', INPUTS_URI=inputs,
-                   TRAIN_SIZE=a.train_size, OUT_URI=f'{raw}/autosim.json'), a.depends)
+                   TRAIN_SIZE=a.train_size, SEED=a.seed or 0, OUT_URI=f'{raw}/autosim.json'), a.depends)
         elif a.command == 'timing-nn':
             if not a.label or a.model not in networks:
                 p.error('supply --model and its checkpoint --label')

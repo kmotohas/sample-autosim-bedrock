@@ -81,6 +81,13 @@ def hypotheses(groups, timing=None):
         except KeyError:
             pass
     if timing is not None:
+        if 'records' in timing:
+            try:
+                selected = winner()
+            except KeyError:
+                selected = None
+            if selected is not None and selected != timing['network']:
+                raise ValueError(f'E5 network differs from validation winner: expected {selected}')
         if not (timing['batch_size'] == 1 and timing['steps'] == 64 and timing['repetitions'] == 20
                 and timing['cpu_threads'] == 8 and timing['gpu_count'] == 1 and timing['nn_gpu_median_s'] > 0
                 and timing['autosim_cpu_median_s'] > 0 and timing['hardware']):
@@ -140,6 +147,16 @@ def report(root, out, timing=None):
     lines.extend(['', '## Hypotheses'])
     for key, row in result['hypotheses'].items():
         lines.append(f"- {key}: {row.get('unavailable') or ('accepted' if row.get('accepted') else 'not accepted' if 'accepted' in row else 'Holm family incomplete')}")
+    if timing and timing.get('records'):
+        lines.extend(['', '## E5: batch-one 64-step rollout (seconds)',
+                      '|Method|Device|Instance / processor|Warm median|Warm p95|First call|Setup|Input transfer|Output transfer|',
+                      '|---|---|---|---:|---:|---:|---:|---:|---:|'])
+        for clock in timing['records']:
+            machine = clock['hardware']
+            processor = machine['gpu_model'] or machine['cpu_model']
+            values = '|'.join(f'{clock[key]:.6g}' for key in ('median_s', 'p95_s', 'first_call_s', 'setup_s',
+                                                              'input_transfer_s', 'output_transfer_s'))
+            lines.append(f"|{clock['method']}|{clock['device']}|{machine['instance_type']} / {processor}|{values}|")
     for row in summaries:
         if 'restart_vrmse_first_four' in row:
             lines.append(f"- {row['method']} ({row['size']}, {row['split']}): first four saved-step vRMSE vs reference: {row['restart_vrmse_first_four']}")

@@ -7,6 +7,7 @@ Environment:
   OUT_URI        s3://.../pred/autosim/<label>/<split>.npz
   TRAIN_SIZE, RUN_LABEL, SEED (optional)
 """
+import json
 import os
 import subprocess
 import sys
@@ -55,6 +56,10 @@ def main():
         if os.getenv('MODE') == 'timing':
             cmd.append('--timing')
         subprocess.run(cmd, check=True)
+        if os.getenv('MODE') == 'timing':
+            clock = json.loads(out.read_text())
+            clock['candidate'] = os.environ['CANDIDATE_URI']
+            out.write_text(json.dumps(clock, allow_nan=False))
         s3.upload_file(str(out), *location(os.environ['OUT_URI']))
         print('uploaded', os.environ['OUT_URI'], flush=True)
 

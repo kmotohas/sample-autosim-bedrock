@@ -28,9 +28,13 @@ def merge(documents, network):
                     machine['instance_type'] in ('', 'unavailable', None) or row['gpu_count'] != int(key[1] == 'cuda') or
                     (not machine['gpu_model'] if key[1] == 'cuda' else row['cpu_threads'] != 8)):
                 raise ValueError('missing setup, transfer or machine data')
-            if sample is not None and row['window'] != sample:
+            case = row['window']
+            if (set(case) != {'condition_id', 'start', 'dt'} or not isinstance(case['condition_id'], int)
+                    or not isinstance(case['start'], int) or case['start'] < 0 or not np.isfinite(case['dt']) or case['dt'] <= 0):
+                raise ValueError('invalid benchmark window')
+            if sample is not None and case != sample:
                 raise ValueError('unmatched forecast window or physical time')
-            sample = row['window']
+            sample = case
             records[key] = row
     if set(records) != expected:
         raise ValueError(f'missing benchmarks: {sorted(expected - records.keys())}')

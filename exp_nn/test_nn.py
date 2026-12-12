@@ -7,7 +7,7 @@ import torch
 from data import Split, statistics, subset
 from engine import configure, Dynamics
 from models import WIDTH
-from predict import predict
+from predict import benchmark, predict
 from synthetic import generate
 from train import fit, parser
 
@@ -56,6 +56,8 @@ def test_training_and_export(tmp_path):
     assert report['history'][-1]['train_loss'] < report['history'][0]['train_loss']
     assert report['best_score'] == min(row['val_vrmse'] for row in report['history'])
     write_inputs(tmp_path / 'test_id.npz', tmp_path / 'test_id_inputs.npz')
+    clock = benchmark(args.out/'best.pt', tmp_path/'test_id_inputs.npz', 'cpu')
+    assert clock['cpu_threads'] == 8 and len(clock['samples_s']) == 20 and clock['method'] == 'unet'
     path = predict(args.out / 'best.pt', tmp_path, 'test_id', tmp_path, 'tiny', 'cpu', 1)
     with np.load(path) as archive:
         pred = archive['pred']
