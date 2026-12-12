@@ -1,6 +1,7 @@
 """Train on train_pool and val only; publish local outputs to an explicit S3 run prefix."""
 
 import os
+import json
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +31,17 @@ def predict_main():
         if not name.endswith('_inputs.npz'):
             raise ValueError('INPUTS_URI must end with <split>_inputs.npz')
         client.download_file(bucket, key, str(root / name))
+        if os.environ.get('MODE') == 'timing':
+            from predict import benchmark
+            path = root / 'timing.json'
+            records = [benchmark(root/'best.pt', root/name, device) for device in ('cpu', 'cuda')]
+            if any(record['method'] != os.environ['MODEL'] for record in records):
+                raise ValueError('checkpoint model mismatch')
+            for record in records:
+                record['checkpoint'] = os.environ['CHECKPOINT_URI']
+            path.write_text(json.dumps(records, allow_nan=False))
+            client.upload_file(str(path), *prefix('OUT_URI'))
+            return
         path = predict(root / 'best.pt', root, name.removesuffix('_inputs.npz'), root / 'out',
                        os.environ['RUN_LABEL'], 'cuda', 4)
         bucket, key = prefix('OUT_URI')
@@ -37,7 +49,7 @@ def predict_main():
 
 
 def main():
-    if os.environ.get('MODE') == 'predict':
+    if os.environ.get('MODE') in ('predict', 'timing'):
         return predict_main()
     source, source_key = prefix('DATA_URI')
     target, target_key = prefix('OUT_URI')

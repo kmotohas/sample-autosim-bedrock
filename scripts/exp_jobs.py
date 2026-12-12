@@ -86,6 +86,9 @@ def main():
     for flag in ('train-size', 'iterations', 'seed'):
         p.add_argument('--' + flag, type=int)
     p.add_argument('--lr')
+    p.add_argument('--objective', choices=('main', 'e6'), default='main')
+    p.add_argument('--upstream-h', choices=(2, 8, 16), type=int)
+    p.add_argument('--with-timing', action='store_true')
     p.add_argument('--width', type=int)
     p.add_argument('--effort', default='high')
     p.add_argument('--memory-gib', type=float)
@@ -121,7 +124,7 @@ def main():
     elif a.command == 'search':
         label = safe(a.label)
         submit(f'{exp}-search-{label}', cpu, o['OutAutoSimSearchJobDef'], {
-            'AGENT': a.agent, 'TRAIN_SIZE': a.train_size, 'ITERATIONS': a.iterations, 'AGENT_EFFORT': a.effort,
+            'AGENT': a.agent, 'TRAIN_SIZE': a.train_size, 'ITERATIONS': a.iterations, 'AGENT_EFFORT': a.effort, 'OBJECTIVE': a.objective,
             'DATA_URI': f'{base}/data/', 'OUT_URI': f'{base}/autosim/{label}/'}, a.depends, memory_gib=a.memory_gib)
     elif a.command == 'program':
         label = safe(a.label)
@@ -162,9 +165,58 @@ def main():
             'FORCES_URI': f'{base}/data/forces_{a.split}.npz',
             'PRED_URI': f'{base}/pred/{a.method}/{label}/{a.split}.npz',
             'OUT_URI': f'{base}/metrics/{a.train_size}/{a.method}/{label}/{a.split}/metrics.json'}, a.depends)
+    elif a.command.startswith('timing-'):
+        raw = f'{base}/timings'
+        inputs = f'{base}/inputs/val_inputs.npz'
+        cpu_env = dict(OMP_NUM_THREADS=8, OPENBLAS_NUM_THREADS=8, MKL_NUM_THREADS=8,
+                       TIMING_INSTANCE_TYPE='AWS Fargate ARM64 (8 vCPU)')
+        networks = ('unet', 'convnext', 'fno', 'unet_multistep')
+        if a.command in ('timing-nn', 'timing-cpu', 'timing-autosim'):
+            if a.vcpus not in (None, 8):
+                p.error('CPU measurements require 8 vCPUs')
+            OPTS['vcpus'] = 8
+        if a.command == 'timing-cpu':
+            if a.method not in ('persistence', 'analog', 'pod', 'coarse_lbm', 'hybrid'):
+                p.error('choose a CPU baseline with --method')
+            env = dict(cpu_env, TOOL='timing', METHOD=a.method, INPUT_URI=inputs, OUT_URI=f'{raw}/{a.method}.json')
+            if a.method in ('analog', 'pod', 'hybrid'):
+                env['TRAIN_URI'] = f'{base}/data/train_pool.npz'
+            if a.method in ('pod', 'hybrid'):
+                env['VAL_URI'] = f'{base}/data/val.npz'
+            submit(f'{exp}-time-{a.method}', cpu, o['OutExpToolsJobDef'], env, a.depends)
+        elif a.command == 'timing-autosim':
+            if not a.label or not a.train_size or a.train_size < 1:
+                p.error('supply the selected --label and --train-size')
+            label = safe(a.label)
+            candidate = a.candidate or reported_candidate(f'{base}/autosim/{label}/run/')
+            submit(f'{exp}-time-autosim', cpu, o['OutAutoSimProgramJobDef'], dict(cpu_env, MODE='timing',
+                   RUN_LABEL=label, CANDIDATE_URI=candidate, DATA_URI=f'{base}/data/', INPUTS_URI=inputs,
+                   TRAIN_SIZE=a.train_size, OUT_URI=f'{raw}/autosim.json'), a.depends)
+        elif a.command == 'timing-nn':
+            if not a.label or a.model not in networks:
+                p.error('supply --model and its checkpoint --label')
+            label = safe(a.label)
+            submit(f'{exp}-time-{a.model}', gpu, o['OutNnJobDef'], dict(MODE='timing', MODEL=a.model, INPUTS_URI=inputs,
+                   CHECKPOINT_URI=f'{base}/nn/{label}/best.pt', OUT_URI=f'{raw}/nn-{a.model}.json'), a.depends)
+        elif a.command == 'timing-xlb':
+            if not a.upstream_h:
+                p.error('supply the production gate selection with --upstream-h')
+            state = f'exp/{exp}/timing-state/val.npz'
+            prep = submit(f'{exp}-time-xlb-state', gpu, o['OutXlbJobDef'], dict(MODE='timing_state',
+                          SOURCE_KEY=f'exp/{exp}/inputs/val_inputs.npz', OUT_KEY=state, UPSTREAM_H=a.upstream_h), a.depends)
+            submit(f'{exp}-time-xlb', gpu, o['OutXlbJobDef'], dict(MODE='timing', SOURCE_KEY=state,
+                   OUT_KEY=f'exp/{exp}/timings/xlb.json'), [prep])
+        elif a.command == 'timing-merge':
+            if a.model not in networks:
+                p.error('supply the validation-selected network with --model')
+            submit(f'{exp}-time-merge', cpu, o['OutExpToolsJobDef'], dict(TOOL='timing_merge', NETWORK=a.model,
+                   TIMINGS_URI=raw, OUT_URI=f'{base}/timing.json'), a.depends)
+        else:
+            p.error('unknown timing command')
     elif a.command == 'report':
         submit(f'{exp}-report', cpu, o['OutExpToolsJobDef'], {
-            'TOOL': 'report', 'METRICS_URI': f'{base}/metrics', 'OUT_URI': f'{base}/report'}, a.depends)
+            'TOOL': 'report', 'METRICS_URI': f'{base}/metrics', 'OUT_URI': f'{base}/report',
+            **({'TIMING_URI': f'{base}/timing.json'} if a.with_timing else {})}, a.depends)
     else:
         raise SystemExit(f'unknown command {a.command}')
 

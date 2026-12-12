@@ -68,6 +68,21 @@ def worker(args):
     else:
         has_static = True
     setup = time.perf_counter() - begin
+    if args.timing:
+        sys.path.append(str(Path(__file__).resolve().parents[1] / 'exp'))
+        from timing_protocol import measure, window
+        (history, mask, scalars, dt), case = window(args.inputs)
+        params = (history.astype('float64'), scalars.astype('float64'), dt, 64)
+        if has_static:
+            params += (mask[..., None].astype('float64'),)
+        def timed_call():
+            result = rollout(*params)
+            if not isinstance(result, np.ndarray) or result.shape != (64, *mask.shape, 3):
+                raise ValueError('invalid candidate output')
+            return np.ascontiguousarray(result[..., :2])
+        record = measure('autosim', 'cpu', case, setup, 0., timed_call)
+        args.out.write_text(json.dumps(record, allow_nan=False))
+        return
     begin = time.perf_counter()
     with np.load(args.inputs) as data:
         if set(data.files) != {'frames', 'condition_id', 'start', 'dt', 'scalars', 'solid_mask'}:
@@ -120,6 +135,7 @@ def main():
     parser.add_argument('--method', default='autosim')
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--timing', action='store_true')
     args = parser.parse_args()
     if args.worker:
         worker(args)
@@ -129,8 +145,12 @@ def main():
         env = {'PATH': os.defpath, 'HOME': temp, 'TMPDIR': temp, 'OPENBLAS_NUM_THREADS': '8',
                'MKL_NUM_THREADS': '8', 'OMP_NUM_THREADS': '8'}
         cmd = [sys.executable, str(Path(__file__).resolve()), '--worker']
+        if args.timing:
+            cmd.append('--timing')
+            if 'TIMING_INSTANCE_TYPE' in os.environ:
+                env['TIMING_INSTANCE_TYPE'] = os.environ['TIMING_INSTANCE_TYPE']
         for key, value in vars(args).items():
-            if key != 'worker':
+            if key not in ('worker', 'timing'):
                 cmd.extend(['--' + key.replace('_', '-'), str(value)])
         subprocess.run(cmd, cwd=temp, env=env, check=True)
 

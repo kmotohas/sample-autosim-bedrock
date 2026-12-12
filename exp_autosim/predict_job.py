@@ -52,6 +52,8 @@ def main():
                '--seed', os.environ.get('SEED', '0'), '--out', str(out)]
         for name, path in local.items():
             cmd += ['--' + name, str(path)]
+        if os.getenv('MODE') == 'timing':
+            cmd.append('--timing')
         subprocess.run(cmd, check=True)
         s3.upload_file(str(out), *location(os.environ['OUT_URI']))
         print('uploaded', os.environ['OUT_URI'], flush=True)

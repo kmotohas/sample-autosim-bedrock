@@ -27,6 +27,26 @@ def dispatch(env, client, root):
     out = root/'out'
     out.mkdir()
     target = location(env, 'OUT_URI')
+    if tool in ('timing', 'timing_merge'):
+        import json
+        if tool == 'timing':
+            from time_baseline import benchmark
+            value = benchmark(env['METHOD'], fetch('INPUT_URI', 'inputs.npz'),
+                              fetch('TRAIN_URI', 'train.npz') if 'TRAIN_URI' in env else None,
+                              fetch('VAL_URI', 'val.npz') if 'VAL_URI' in env else None)
+        else:
+            from timing_merge import merge
+            bucket, prefix = location(env, 'TIMINGS_URI')
+            documents = []
+            for page in client.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix+'/'):
+                for item in page.get('Contents', []):
+                    if item['Key'].endswith('.json'):
+                        documents.append(json.loads(client.get_object(Bucket=bucket, Key=item['Key'])['Body'].read()))
+            value = merge(documents, env['NETWORK'])
+        path = out/'timing.json'
+        path.write_text(json.dumps(value, allow_nan=False))
+        client.upload_file(str(path), *target)
+        return
     if tool == 'assemble':
         # SCENARIOS_URI: prefix with <split>/NNNN.npz from run_scenario_v2; OUT_URI: data prefix.
         split = env['SPLIT']

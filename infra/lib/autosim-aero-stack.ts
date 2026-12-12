@@ -415,6 +415,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     const nnRole = role('NnJobRole', 'NN training/inference: train/val data, test inputs only, own outputs');
     [...trainOnly, 'exp/*/inputs/*', 'exp/*/nn/*'].forEach((p) => dataBucket.grantRead(nnRole, p));
     dataBucket.grantPut(nnRole, 'exp/*/nn/*');
+    dataBucket.grantPut(nnRole, 'exp/*/timings/nn-*.json');
     dataBucket.grantPut(nnRole, 'exp/*/pred/*');
     const searchRole = role('AutoSimSearchRole', 'AutoSim search: train/val data only, own outputs, experiment Bedrock profiles');
     trainOnly.forEach((p) => dataBucket.grantRead(searchRole, p));
@@ -423,6 +424,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     const programRole = role('AutoSimProgramRole', 'Runs a selected AutoSim program on test inputs; no Bedrock, no truth');
     ['exp/*/data/train_pool.npz', 'exp/*/data/condition_order.json', 'exp/*/inputs/*', 'exp/*/autosim/*'].forEach((p) => dataBucket.grantRead(programRole, p));
     dataBucket.grantPut(programRole, 'exp/*/pred/*');
+    dataBucket.grantPut(programRole, 'exp/*/timings/autosim.json');
 
     const expEnv = { DATA_BUCKET: dataBucket.bucketName, AWS_REGION: region };
     const toolsJob = new batch.EcsJobDefinition(this, 'ExpToolsJobDef', {
@@ -460,8 +462,11 @@ export class AutoSimAeroStack extends cdk.Stack {
       }),
       timeout: Duration.hours(4), retryAttempts: 1, propagateTags: true,
     });
-    // Reference CFD on XLB (GPU). Writes only runs/*/scenarios/*, like the CPU solver.
-    const xlbRole = role('XlbJobRole', 'XLB reference CFD on GPU: writes runs/*/scenarios/* only');
+    const xlbRole = role('XlbJobRole', 'XLB reference CFD: scenarios and validation restart benchmarks');
+    dataBucket.grantRead(xlbRole, 'exp/*/inputs/val_inputs.npz');
+    dataBucket.grantRead(xlbRole, 'exp/*/timing-state/val.npz');
+    dataBucket.grantPut(xlbRole, 'exp/*/timing-state/val.npz');
+    dataBucket.grantPut(xlbRole, 'exp/*/timings/xlb.json');
     dataBucket.grantPut(xlbRole, 'runs/*/scenarios/*');
     const xlbJob = new batch.EcsJobDefinition(this, 'XlbJobDef', {
       container: new batch.EcsEc2ContainerDefinition(this, 'XlbContainer', {

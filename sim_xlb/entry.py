@@ -11,8 +11,23 @@ import jax
 
 
 def main():
-    mode,run,bucket = (os.environ[key] for key in ('MODE','RUN_ID','DATA_BUCKET'))
+    mode, bucket = (os.environ[key] for key in ('MODE','DATA_BUCKET'))
     if jax.default_backend()!='gpu': raise RuntimeError('GPU required for Batch')
+    if mode in ('timing', 'timing_state'):
+        import json
+        from .timing import benchmark, prepare
+        client = boto3.client('s3')
+        with TemporaryDirectory() as scratch:
+            local = Path(scratch)/'source.npz'
+            client.download_file(bucket, os.environ['SOURCE_KEY'], str(local))
+            out = Path(scratch)/'result.npz'
+            if mode == 'timing_state':
+                prepare(local, out, int(os.environ['UPSTREAM_H']))
+            else:
+                out.write_text(json.dumps(benchmark(local), allow_nan=False))
+            client.upload_file(str(out), bucket, os.environ['OUT_KEY'])
+        return
+    run = os.environ['RUN_ID']
     module = {'scenario':'run_scenario','map':'map','validate':'validate','upstream':'upstream'}[mode]
     with TemporaryDirectory() as scratch:
         sys.argv = [module,'--out',scratch]

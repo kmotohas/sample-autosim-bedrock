@@ -21,6 +21,29 @@ def sync(device):
 
 
 @torch.inference_mode()
+def benchmark(checkpoint, path, device):
+    sys.path.append(str(Path(__file__).resolve().parents[1] / 'exp'))
+    from timing_protocol import elapsed, measure, window
+    (history, mask, scalars, dt), case = window(path)
+    begin = perf_counter()
+    state = torch.load(checkpoint, map_location='cpu', weights_only=True)
+    config = state['config']
+    configure(config['seed'], 8)
+    net = Dynamics(config['model'], config['width'], state['stats'])
+    net.load_state_dict(state['state'])
+    net.to(device).eval()
+    sync(device)
+    setup = perf_counter() - begin
+    host = tuple(torch.from_numpy(array).unsqueeze(0) for array in
+                 (history.transpose(0, 3, 1, 2), mask[None], np.array([dt, *scalars], 'f4')))
+    fence = lambda _: sync(device)
+    inputs, transfer = elapsed(lambda: tuple(tensor.to(device) for tensor in host), fence)
+    return measure(config['model'], device, case, setup, transfer if device == 'cuda' else 0.,
+                   lambda: torch.stack(list(net.velocity(*inputs)), 1), fence, lambda value: value.cpu(),
+                   torch.cuda.get_device_name() if device == 'cuda' else None)
+
+
+@torch.inference_mode()
 def predict(checkpoint, data_dir, split, out, run_label, device, threads=8):
     if not run_label or Path(run_label).name != run_label or run_label in ('.', '..'):
         raise ValueError('run label must be a single directory name')

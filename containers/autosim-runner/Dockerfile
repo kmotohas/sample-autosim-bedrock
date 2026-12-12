@@ -19,6 +19,7 @@ RUN uv python install 3.12 && uv sync --frozen --no-dev --no-install-project
 COPY sim/cfd ./cfd
 COPY containers/autosim-runner/requirements.txt containers/autosim-runner/runner.py ./
 COPY containers/autosim-runner/runner_v2.py exp_autosim/build_app.py exp_autosim/metric.py exp_autosim/predict.py exp_autosim/predict_job.py ./
+COPY exp/timing_protocol.py ./
 RUN uv pip install --python /opt/sim-venv/bin/python --no-cache -r requirements.txt \
  && mkdir -p /work && chown -R autosim /opt/uv-python /work /home/autosim
 USER 1001
