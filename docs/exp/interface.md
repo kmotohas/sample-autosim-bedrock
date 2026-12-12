@@ -65,7 +65,35 @@ AutoSim programs keep AutoSim's own signature `rollout(initial_window, scalars, 
 `exp/eval/score.py --truth <split>.npz --pred <pred.npz> --out <metrics.json>` computes every metric of
 plan §5 per window, then per condition (mean over its 4 starts), and writes both. It never imports method code.
 
-## 6. AutoSim search objective (E6 variant)
+## 6. Baselines for the XLB vehicle-window experiment
+
+`scripts/exp_jobs.py baseline EXP --method hybrid --train-size 38 --seed 0 --label hybrid-38-s0 --split val`
+submits the CPU hybrid. `analog`, `pod`, and `hybrid` support the same `--train-size` argument.
+For a sized job the submitter sets `TRAIN_SIZE` and `ORDER_URI` (the `data/condition_order.json` S3 object).
+Locally use `--train-size N` and optionally `--order PATH`; the default order file is next to the training NPZ.
+The order is the seed-0 NumPy permutation of sorted condition IDs used by the NN; baselines take the JSON
+prefix, as AutoSim does. Omitting the size uses every trajectory in original archive order and needs no JSON.
+`meta_json.train_size` and `train_condition_ids` identify the effective training data.
+
+`TOOL=hybrid` needs `TRAIN_URI`, `VAL_URI`, `INPUT_URI` and `OUT_URI`; `SEED` and `RUN_LABEL` are optional.
+The image installs the pinned `hybrid` dependency extra. The residual CNN does not feed velocities back into
+LBM. Each of three epochs uses all 39 stride-four starts per v1 condition, updates once per window in seeded
+random order, and selects the epoch on all canonical validation windows. Longer records are deterministically
+capped at 39 distinct starts per condition per epoch (without replacement). The `training` object
+records epochs, updates, sampling budget, update/validation seconds and total fit seconds (excluding staging
+and final predictions). At N=384 this gives 44,928 updates.
+
+The 128×48 restart uses 0.05 m cells, rows increasing away from the moving road, in the observed 6.4×2.4 m
+window. Fluid-weighted 2×2 restriction excludes solid zeros; a tie in the coarse body mask is solid. The
+regularized D2Q9 solver sets the road speed immediately, and bounces populations back at the coarse body.
+The observed left and upper cuts are not physical wind-tunnel walls: they are held at the final observed
+equilibrium profile (including normal velocity). Outflow extrapolates velocity/nonequilibrium at the last
+observed pressure. This is a closure for missing exterior data, not a reconstruction of the 5 m tunnel.
+With `s = U/0.02`, lattice densities are `1 + p/(0.4 s²)`, molecular viscosity is `0.02 × 1.8/(dx × Re_L)`
+and lattice steps per saved frame are `dt × s/dx` (150 at the v1 cadence). The equilibrium restart uses the
+last frame; the nonequilibrium restart additionally projects a four-frame equilibrium derivative onto stress.
+
+## 7. AutoSim search objective (E6 variant)
 
 `OBJECTIVE=main` (default) ranks candidates by `valMainVrmse`. `OBJECTIVE=e6` (`exp_jobs.py search --objective e6`) ranks by `valE6`, computed on validation windows only (`exp_autosim/metric.py:e6`):
 

@@ -150,13 +150,19 @@ def main():
             'INPUTS_URI': f'{base}/inputs/{a.split}_inputs.npz',
             'OUT_URI': f'{base}/pred/{a.model}/{label}/{a.split}.npz'}, a.depends)
     elif a.command == 'baseline':
-        label = safe(a.label or a.method)
-        tool = 'coarse_lbm' if a.method == 'coarse_lbm' else 'baseline'
+        if a.method not in ('analog', 'pod', 'persistence', 'hybrid', 'coarse_lbm'):
+            p.error('unknown baseline method')
+        if a.train_size is not None and (a.method not in ('analog', 'pod', 'hybrid') or a.train_size < 1):
+            p.error('--train-size must be positive and used with analog, pod, or hybrid')
+        label = safe(a.label or (a.method if a.train_size is None else f'{a.method}-{a.train_size}'))
+        tool = a.method if a.method in ('coarse_lbm', 'hybrid') else 'baseline'
         env = {'TOOL': tool, 'METHOD': a.method, 'RUN_LABEL': label, 'SEED': a.seed or 0,
                'INPUT_URI': f'{base}/inputs/{a.split}_inputs.npz', 'TRAIN_URI': f'{base}/data/train_pool.npz',
                'VAL_URI': f'{base}/data/val.npz', 'OUT_URI': f'{base}/pred/{a.method}/{label}/{a.split}.npz'}
         if a.variant:
             env['VARIANT'] = a.variant
+        if a.train_size is not None:
+            env.update(TRAIN_SIZE=a.train_size, ORDER_URI=f'{base}/data/condition_order.json')
         submit(f'{exp}-baseline-{label}-{a.split}', cpu, o['OutExpToolsJobDef'], env, a.depends)
     elif a.command == 'score':
         label = safe(a.label)

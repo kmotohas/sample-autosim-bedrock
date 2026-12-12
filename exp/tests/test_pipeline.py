@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from baselines.coarse_lbm import CoarseLBM, Grid, PhysicalTunnel
-from data import SCALARS, inputs
+from data import SCALARS, inputs, training_subset
 from make_inputs import make_inputs
 from synthetic import fixture
 from report import NETWORKS, report
@@ -31,7 +31,7 @@ def test_projection(tmp_path):
 @pytest.mark.parametrize('variant', ['eq', 'neq'])
 def test_restart(variant):
     scalars = np.array([10., 25., .15, 500.])
-    fine = PhysicalTunnel(dict(zip(SCALARS, scalars)), Grid(resolution=1.))
+    fine = PhysicalTunnel(dict(zip(SCALARS, scalars)), Grid(resolution=1., ramp_times=0.))
     dt = fine.grid.dx * fine.speed / scalars[0]
     snapshots = []
     for index in range(20):
@@ -39,10 +39,116 @@ def test_restart(variant):
         if index >= 12:
             snapshots.append(np.stack(fine.measure(10., .15)[0], axis=-1))
     history, reference = np.stack(snapshots[:4]), np.stack(snapshots[4:])[..., :2]
-    pred = np.stack(list(CoarseLBM(variant, .5).rollout(history, fine.solid, scalars, dt, 4)))
-    error = np.sqrt(np.mean((pred[:, ~fine.solid]-reference[:, ~fine.solid])**2, axis=(1, 2)))
+    mask = fine.solid[:, fine.core]
+    pred = np.stack(list(CoarseLBM(variant, .5).rollout(history, mask, scalars, dt, 4)))
+    error = np.sqrt(np.mean((pred[:, ~mask]-reference[:, ~mask])**2, axis=(1, 2)))
     print(f'{variant} restart fluid velocity RMSE (m/s): {error.tolist()}')
-    assert np.isfinite(pred).all() and np.all(pred[:, fine.solid] == 0) and np.max(error) < 2
+    assert np.isfinite(pred).all() and np.all(pred[:, mask] == 0) and np.max(error) < 2
+
+
+def test_training_subset(tmp_path):
+    ids = np.random.default_rng(4).permutation(384)+100
+    data = {key: ids for key in (*SCALARS, 'velocity_x', 'velocity_y', 'pressure', 'solid_mask', 'dt', 'condition_id')}
+    order = ids[np.random.default_rng(0).permutation(np.argsort(ids))].tolist()
+    path = tmp_path/'condition_order.json'
+    path.write_text(json.dumps(order))
+    for size in (16, 38, 96, 192, 384):
+        subset, meta = training_subset(data, size, path)
+        assert meta == dict(train_size=size, train_condition_ids=order[:size])
+        assert list(subset['velocity_x']) == order[:size] == subset['condition_id'].tolist()
+    all_data, meta = training_subset(data, None, None)
+    assert all_data is data and meta['train_condition_ids'] == ids.tolist()
+    for size in (0, 385):
+        with pytest.raises(ValueError, match='train-size'):
+            training_subset(data, size, path)
+    path.write_text(json.dumps(order[:-1]+order[:1]))
+    with pytest.raises(ValueError, match='permutation'):
+        training_subset(data, 16, path)
+
+
+def test_production_restart_units_and_cuts(monkeypatch):
+    from baselines.coarse_lbm import WindowTunnel
+    speed = 20.
+    scalars = [speed, 20., .3, 600+30*(speed-10)]
+    mask = np.zeros((96, 256), bool)
+    mask[16:18, 64] = True
+    history = np.broadcast_to([speed, 1., 80.], (4, 96, 256, 3)).astype('f4')
+    calls = []
+    original = WindowTunnel.step
+    def check(tunnel):
+        if not calls:
+            rho, ux, uy = tunnel.moments()
+            assert tunnel.solid.shape == (48, 128) and tunnel.solid.sum() == 1 and tunnel.solid[8, 32]
+            assert tunnel.drive == .02 and tunnel.pad == 0
+            assert tunnel.relaxation == pytest.approx(1/(.5+3*.02*1.8/.05/scalars[-1]))
+            assert rho[-1, 5] == pytest.approx(1+80/(.4*(speed/.02)**2))
+            assert (ux[-1, 5], uy[-1, 5]) == pytest.approx((.02, .001), abs=5e-8)
+        calls.append(1)
+        return original(tunnel)
+    monkeypatch.setattr(WindowTunnel, 'step', check)
+    field = next(CoarseLBM().rollout(history, mask, scalars, .15/speed, 1))
+    assert len(calls) == 150
+    assert field[-1, 100, 1] == pytest.approx(1., abs=1e-4)
+
+
+@pytest.mark.parametrize('method,size', [('analog', 16), ('pod', 38), ('hybrid', 384), ('hybrid', None)])
+def test_baseline_job_environment(method, size, monkeypatch):
+    path = Path(__file__).resolve().parents[2]/'scripts/exp_jobs.py'
+    spec = importlib.util.spec_from_file_location('exp_jobs', path)
+    jobs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(jobs)
+    monkeypatch.setattr(jobs, 'outputs', lambda: dict(DataBucketName='example', CpuQueueArn='cpu', GpuQueueArn='gpu',
+                                                      OutExpToolsJobDef='tools'))
+    calls = []
+    monkeypatch.setattr(jobs, 'submit', lambda *args: calls.append(args))
+    args = ['exp_jobs', 'baseline', 'smoke', '--method', method, '--split', 'val', '--seed', '7']
+    monkeypatch.setattr(sys, 'argv', args + ([] if size is None else ['--train-size', str(size)]))
+    jobs.main()
+    _, queue, definition, env, _ = calls.pop()
+    assert (queue, definition) == ('cpu', 'tools')
+    assert env['TOOL'] == ('hybrid' if method == 'hybrid' else 'baseline')
+    assert env['METHOD'] == method and env['SEED'] == 7
+    if size is None:
+        assert 'ORDER_URI' not in env and 'TRAIN_SIZE' not in env
+    else:
+        assert env['TRAIN_SIZE'] == size and env['ORDER_URI'].endswith('/data/condition_order.json')
+
+
+def test_hybrid_entry(tmp_path, monkeypatch):
+    pytest.importorskip('torch')
+    module = Path(__file__).resolve().parents[2]/'containers/exp-tools/entry.py'
+    spec = importlib.util.spec_from_file_location('exp_entry', module)
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    monkeypatch.chdir(module.parents[2]/'exp')
+    monkeypatch.setenv('OMP_NUM_THREADS', '1')
+    for split, ids in [('train_pool', [4, 3]), ('val', [9])]:
+        data = fixture(ids)
+        for key in ('velocity_x', 'velocity_y', 'pressure', 'solid_mask'):
+            array = data[key]
+            data[key] = array[..., np.arange(96)[:, None]*8//96, np.arange(256)*20//256]
+        data['dt'] = .001/data['inflow_speed']
+        np.savez(tmp_path/(split+'.npz'), **data)
+    (tmp_path/'order.json').write_text('[3,4]')
+    make_inputs(tmp_path/'val.npz', tmp_path/'input.npz')
+    class LocalObjects:
+        def download_file(self, bucket, key, path):
+            shutil.copyfile(tmp_path/key, path)
+        def upload_file(self, path, bucket, key):
+            shutil.copyfile(path, tmp_path/key)
+    root = tmp_path/'job'
+    root.mkdir()
+    entry.dispatch(dict(TOOL='hybrid', TRAIN_URI='s3://test/train_pool.npz', VAL_URI='s3://test/val.npz',
+                        ORDER_URI='s3://test/order.json', TRAIN_SIZE='1', INPUT_URI='s3://test/input.npz',
+                        RUN_LABEL='tiny', SEED='7', OUT_URI='s3://test/pred.npz'), LocalObjects(), root)
+    with np.load(tmp_path/'pred.npz') as prediction:
+        meta = json.loads(prediction['meta_json'].item())
+        assert prediction['pred'].shape == (4, 64, 96, 256, 2)
+        assert (meta['method'], meta['run_label'], meta['seed']) == ('hybrid', 'tiny', 7)
+        assert (meta['train_size'], meta['train_condition_ids']) == (1, [3])
+        cost = meta['training']
+        assert cost['updates'] == 105 and cost['epochs'] == 3 and cost['seconds'] > 0
+        assert cost['sampling'] == 'all'
 
 
 def test_report(tmp_path):
