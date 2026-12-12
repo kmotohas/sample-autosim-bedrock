@@ -7,7 +7,7 @@ Run `uv run python -m baselines.run pod --train train_pool.npz --val val.npz --i
 Use `analog` (no validation required) or `persistence` (no training required) instead of `pod`.
 Then run `uv run python eval/score.py --truth test_id.npz --pred predictions/pod/default/test_id.npz --out scores.json`.
 Optional `--forces forces_test_id.npz` validates the reference momentum deficit against Cd.
-Archives are expanded into temporary mmap backing files: reserve disk space for uncompressed inputs and output. Use a training subset archive for smaller training budgets.
+Archives are expanded into temporary mmap backing files: reserve disk space for uncompressed inputs and output. For E2 use the original training pool with `--train-size N`; analog, POD, and hybrid read the first N IDs of the sibling `condition_order.json` without copying the selected field arrays into RAM.
 
 ## Physical baselines
 
@@ -15,7 +15,7 @@ Archives are expanded into temporary mmap backing files: reserve disk space for 
 
 `uv run --extra hybrid python -m baselines.hybrid --train train_pool.npz --val val.npz --input test_id_inputs.npz --out predictions/hybrid/default/test_id.npz --seed 0` trains a 12-channel CNN on one-step residuals and selects the epoch with lowest ranked validation main metric. Each saved frame gets a velocity correction; the correction does not feed back into the coarse populations. `--device cuda` moves the CNN, not the NumPy LBM, to GPU.
 
-Restart sanity case: 10 m/s, slant 25 degrees, clearance 0.15 m, Re 500. After 16 fine lattice steps (fine resolution 1), restart at resolution 0.5; compare against steps 17–20 of the uninterrupted fine trajectory. Fluid-only RMSE over both velocity components (m/s): equilibrium **0.558, 0.701, 0.718, 0.729**; regularized **0.544, 0.668, 0.704, 0.726**. This measures restart **plus** coarsening/prolongation in an early transient, not production accuracy. Production reports include the first four saved-step vRMSE against their own fine reference.
+`uv run python check_coarse.py DATA_DIRECTORY --windows 8 --workers 8` scores float16 forecasts against the v1 reference. On the four canonical starts of validation conditions 384 and 385 (both periodic), mean vRMSE over steps 33–64 was **0.724689** for persistence, **1.287799** for equilibrium and **1.287912** for nonequilibrium; none of the 24 forecasts diverged. These two conditions are a compatibility check, not a split-wide ranking. A coarser body/wake and frozen crop-edge profiles cannot recover time-varying exterior forcing; accumulated wake phase error is a plausible explanation, not an isolated cause. See the [interface](../docs/exp/interface.md) for the restart units and closures.
 
 ## Reports and container jobs
 
@@ -28,7 +28,8 @@ The ARM64 experiment-tools image uses the repository root as build context. `OUT
 |TOOL|Required source URI environment variables|Options|
 |---|---|---|
 |make_inputs|TRUTH_URI|—|
-|baseline|INPUT_URI; TRAIN_URI for analog/pod; VAL_URI for pod|METHOD (required), RUN_LABEL, SEED|
+|baseline|INPUT_URI; TRAIN_URI for analog/pod; VAL_URI for pod|METHOD (required), RUN_LABEL, SEED; TRAIN_SIZE requires ORDER_URI|
+|hybrid|TRAIN_URI, VAL_URI, INPUT_URI|RUN_LABEL, SEED; TRAIN_SIZE requires ORDER_URI|
 |coarse_lbm|INPUT_URI|VARIANT (eq/neq), RUN_LABEL|
 |score|TRUTH_URI, PRED_URI|FORCES_URI|
 |report|METRICS_URI (prefix)|TIMING_URI|

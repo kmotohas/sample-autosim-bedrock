@@ -96,3 +96,12 @@ def test_cli(method, tmp_path):
     if method == 'pod':
         assert len(report['meta']['trials']) == 4
         assert report['meta']['selected']['validation_main'] == min(row['validation_main'] for row in report['meta']['trials'])
+    if method != 'persistence':
+        assert report['meta']['train_condition_ids'] == [0, 1]
+        (tmp_path/'condition_order.json').write_text('[1,0]')
+        run('-m', 'baselines.run', method, '--train', tmp_path/'train_pool.npz', '--train-size', 1,
+            '--val', tmp_path/'val.npz', '--input', tmp_path/'test_id_inputs.npz', '--out-root', tmp_path,
+            '--ranks', 2, '--alphas', 1.)
+        with np.load(payload) as subset:
+            meta = json.loads(subset['meta_json'].item())
+            assert meta['train_size'] == 1 and meta['train_condition_ids'] == [1]
