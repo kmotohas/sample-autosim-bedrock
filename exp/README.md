@@ -15,6 +15,13 @@ Archives are expanded into temporary mmap backing files: reserve disk space for 
 
 `uv run --extra hybrid python -m baselines.hybrid --train train_pool.npz --val val.npz --input test_id_inputs.npz --out predictions/hybrid/default/test_id.npz --seed 0` trains a 12-channel CNN on one-step residuals and selects the epoch with lowest ranked validation main metric. Each saved frame gets a velocity correction; the correction does not feed back into the coarse populations. `--device cuda` moves the CNN, not the NumPy LBM, to GPU.
 
+Timing pilot (`OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 uv run --extra hybrid python time_hybrid.py DATA_DIRECTORY`):
+on eight pinned ARM64 host CPUs with PyTorch 2.5.1 and seed 0, one N=16 epoch used all 624 training windows
+in 86.50 s, plus 33.14 s for four validation windows from the first condition (120.20 s total fit).
+The full N=384 schedule has 44,928 updates and 384 validation rollouts across three epochs. Scaling the two
+measured phases separately projects **2.61 h** for training and model selection. This is not a Fargate
+measurement; it excludes data staging, final split prediction, output I/O, and image startup.
+
 `uv run python check_coarse.py DATA_DIRECTORY --windows 8 --workers 8` scores float16 forecasts against the v1 reference. On the four canonical starts of validation conditions 384 and 385 (both periodic), mean vRMSE over steps 33–64 was **0.724689** for persistence, **1.287799** for equilibrium and **1.287912** for nonequilibrium; none of the 24 forecasts diverged. These two conditions are a compatibility check, not a split-wide ranking. A coarser body/wake and frozen crop-edge profiles cannot recover time-varying exterior forcing; accumulated wake phase error is a plausible explanation, not an isolated cause. See the [interface](../docs/exp/interface.md) for the restart units and closures.
 
 ## Reports and container jobs
