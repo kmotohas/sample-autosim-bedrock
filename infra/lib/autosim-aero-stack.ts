@@ -420,7 +420,7 @@ export class AutoSimAeroStack extends cdk.Stack {
       images: [{ imageType: batch.EcsMachineImageType.ECS_AL2023 }],
       allocationStrategy: batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,
       minvCpus: 0,
-      maxvCpus: 128,
+      maxvCpus: 256,
       launchTemplate: bigDiskTemplate,
       updateToLatestImageVersion: true,
     });
