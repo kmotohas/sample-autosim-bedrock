@@ -20,8 +20,12 @@ def gather(root):
     for path in sorted(root.rglob('metrics.json')):
         size, method, run, split = path.relative_to(root).parts[-5:-1]
         data = json.loads(path.read_text())
-        if data['meta']['method'] != method or data['meta']['run_label'] != run:
+        # coarse_lbm predictions live under the method directory 'coarse_lbm' with the variant in the metadata
+        # ('coarse_lbm_eq', 'coarse_lbm_neq'); the metadata name is the method key.
+        named = data['meta']['method']
+        if not (named == method or named.startswith(method + '_')) or data['meta']['run_label'] != run:
             raise ValueError(f'metadata/path mismatch: {path}')
+        method = named
         runs = groups[int(size), split, method]
         if run in runs:
             raise ValueError(f'duplicate run: {path}')
