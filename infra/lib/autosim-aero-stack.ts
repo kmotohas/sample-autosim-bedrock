@@ -637,6 +637,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     ack(nnBuild, ['IAM5'], `${kmsGrant} CodeBuild report groups, its log group and the CDK asset bucket are CDK-generated scopes; ecr:GetAuthorizationToken has no resource scope.`);
     ack(xlbRole, ['IAM5'], 'KMS data-key actions come from CDK grants on the project CMK; S3 writes limited to runs/*/scenarios/*.');
     ack(gpuEnv, ['IAM4'], 'AmazonEC2ContainerServiceforEC2Role is the AWS-managed policy the ECS agent on Batch container instances requires.');
+    ack(bigCpuEnv, ['IAM4'], 'AmazonEC2ContainerServiceforEC2Role is the AWS-managed policy the ECS agent on Batch container instances requires.');
     const sdkFunction = this.node.tryFindChild('AWS679f53fac002430cb0da5b7982bd2287');
     if (sdkFunction) ack(sdkFunction, ['IAM4', 'L1'], 'CDK AwsCustomResource singleton used once at deploy time for ec2:DescribePrefixLists.');
   }
