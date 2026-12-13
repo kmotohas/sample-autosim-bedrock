@@ -415,7 +415,7 @@ export class AutoSimAeroStack extends cdk.Stack {
     });
     const bigCpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, 'BigCpuEnv', {
       ...network,
-      instanceTypes: ['r7g.4xlarge', 'r6g.4xlarge', 'r8g.4xlarge'].map((t) => new ec2.InstanceType(t)),
+      instanceTypes: ['r7g.8xlarge', 'r6g.8xlarge', 'r8g.8xlarge'].map((t) => new ec2.InstanceType(t)),
       useOptimalInstanceClasses: false,
       images: [{ imageType: batch.EcsMachineImageType.ECS_AL2023 }],
       allocationStrategy: batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,
@@ -474,12 +474,12 @@ export class AutoSimAeroStack extends cdk.Stack {
       }),
       timeout: Duration.hours(16), retryAttempts: 1, propagateTags: true,
     });
-    // Same search container on the large-disk EC2 queue (16 vCPU / 128 GiB hosts, 800 GiB root volume).
+    // Same search container on the large-disk EC2 queue (32 vCPU / 256 GiB hosts, 800 GiB root volume; 116 GiB ran out of memory in the scaffold eval).
     // Each candidate evaluation may run up to 6 h (AutoSim default 1 h) because 384 trajectories give ~6x the windows.
     const searchEc2Job = new batch.EcsJobDefinition(this, 'AutoSimSearchEc2JobDef', {
       container: new batch.EcsEc2ContainerDefinition(this, 'AutoSimSearchEc2Container', {
         image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag), executionRole, user: '1001',
-        cpu: 15, memory: Size.gibibytes(116), jobRole: searchRole,
+        cpu: 30, memory: Size.gibibytes(240), jobRole: searchRole,
         environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6', AUTOSIM_EVAL_WALL_SECONDS: '21600' },
         logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search-ec2' }),
       }),
