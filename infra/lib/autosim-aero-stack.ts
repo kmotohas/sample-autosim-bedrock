@@ -469,7 +469,7 @@ export class AutoSimAeroStack extends cdk.Stack {
         ...common, image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
         // 200 GiB (Fargate maximum): at TRAIN_SIZE 384 AutoSim needs ~62 GiB of eval scratch and keeps twice that free.
         cpu: 8, memory: Size.gibibytes(32), ephemeralStorageSize: Size.gibibytes(200), jobRole: searchRole,
-        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6' },
+        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6', AUTOSIM_AGENT_BUDGET_SECONDS: '2700' },
         logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search' }),
       }),
       timeout: Duration.hours(16), retryAttempts: 1, propagateTags: true,
@@ -480,7 +480,7 @@ export class AutoSimAeroStack extends cdk.Stack {
       container: new batch.EcsEc2ContainerDefinition(this, 'AutoSimSearchEc2Container', {
         image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag), executionRole, user: '1001',
         cpu: 30, memory: Size.gibibytes(240), jobRole: searchRole,
-        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6', AUTOSIM_EVAL_WALL_SECONDS: '21600' },
+        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6', AUTOSIM_EVAL_WALL_SECONDS: '21600', AUTOSIM_AGENT_BUDGET_SECONDS: '2700' },
         logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search-ec2' }),
       }),
       timeout: Duration.days(14), retryAttempts: 1, propagateTags: true,
