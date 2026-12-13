@@ -93,6 +93,7 @@ def main():
     p.add_argument('--effort', default='high')
     p.add_argument('--memory-gib', type=float)
     p.add_argument('--depends', nargs='*', default=[])
+    p.add_argument('--ec2', action='store_true', help='search: large-disk EC2 queue (TRAIN_SIZE 384)')
     p.add_argument('--timeout-hours', type=float, help='attempt timeout override')
     p.add_argument('--vcpus', type=int, help='vCPU override (Fargate: must pair with a valid memory size)')
     a = p.parse_args()
@@ -123,7 +124,8 @@ def main():
                 'OUT_URI': f'{base}/data'}, a.depends, memory_gib=a.memory_gib)
     elif a.command == 'search':
         label = safe(a.label)
-        submit(f'{exp}-search-{label}', cpu, o['OutAutoSimSearchJobDef'], {
+        queue, definition = (o['BigCpuQueueArn'], o['OutAutoSimSearchEc2JobDef']) if a.ec2 else (cpu, o['OutAutoSimSearchJobDef'])
+        submit(f'{exp}-search-{label}', queue, definition, {
             'AGENT': a.agent, 'TRAIN_SIZE': a.train_size, 'ITERATIONS': a.iterations, 'AGENT_EFFORT': a.effort, 'OBJECTIVE': a.objective,
             'DATA_URI': f'{base}/data/', 'OUT_URI': f'{base}/autosim/{label}/'}, a.depends, memory_gib=a.memory_gib)
     elif a.command == 'program':

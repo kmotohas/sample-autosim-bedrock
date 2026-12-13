@@ -406,6 +406,26 @@ export class AutoSimAeroStack extends cdk.Stack {
     });
     const gpuQueue = new batch.JobQueue(this, 'GpuQueue', { computeEnvironments: [{ computeEnvironment: gpuEnv, order: 1 }], priority: 10 });
 
+    // Large-disk Graviton EC2 for AutoSim searches at TRAIN_SIZE 384: AutoSim keeps 3x its ~62 GiB eval
+    // scratch free, more than Fargate's 200 GiB ephemeral maximum allows.
+    const bigDiskTemplate = new ec2.LaunchTemplate(this, 'BigDiskLaunchTemplate', {
+      requireImdsv2: true,
+      httpPutResponseHopLimit: 1,
+      blockDevices: [{ deviceName: '/dev/xvda', volume: ec2.BlockDeviceVolume.ebs(800, { encrypted: true, volumeType: ec2.EbsDeviceVolumeType.GP3 }) }],
+    });
+    const bigCpuEnv = new batch.ManagedEc2EcsComputeEnvironment(this, 'BigCpuEnv', {
+      ...network,
+      instanceTypes: ['r7g.4xlarge', 'r6g.4xlarge', 'r8g.4xlarge'].map((t) => new ec2.InstanceType(t)),
+      useOptimalInstanceClasses: false,
+      images: [{ imageType: batch.EcsMachineImageType.ECS_AL2023 }],
+      allocationStrategy: batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,
+      minvCpus: 0,
+      maxvCpus: 128,
+      launchTemplate: bigDiskTemplate,
+      updateToLatestImageVersion: true,
+    });
+    const bigCpuQueue = new batch.JobQueue(this, 'BigCpuQueue', { computeEnvironments: [{ computeEnvironment: bigCpuEnv, order: 1 }], priority: 10 });
+
     const role = (id: string, description: string) =>
       new iam.Role(this, id, { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'), description });
     const trainOnly = ['exp/*/data/train_pool.npz', 'exp/*/data/val.npz', 'exp/*/data/condition_order.json'];
@@ -454,6 +474,17 @@ export class AutoSimAeroStack extends cdk.Stack {
       }),
       timeout: Duration.hours(16), retryAttempts: 1, propagateTags: true,
     });
+    // Same search container on the large-disk EC2 queue (16 vCPU / 128 GiB hosts, 800 GiB root volume).
+    // Each candidate evaluation may run up to 6 h (AutoSim default 1 h) because 384 trajectories give ~6x the windows.
+    const searchEc2Job = new batch.EcsJobDefinition(this, 'AutoSimSearchEc2JobDef', {
+      container: new batch.EcsEc2ContainerDefinition(this, 'AutoSimSearchEc2Container', {
+        image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag), executionRole, user: '1001',
+        cpu: 15, memory: Size.gibibytes(116), jobRole: searchRole,
+        environment: { ...expEnv, AUTOSIM_EVAL_CONCURRENCY: '6', AUTOSIM_EVAL_WALL_SECONDS: '21600' },
+        logging: ecs.LogDriver.awsLogs({ logGroup: jobLogs, streamPrefix: 'autosim-search-ec2' }),
+      }),
+      timeout: Duration.days(14), retryAttempts: 1, propagateTags: true,
+    });
     const programJob = new batch.EcsJobDefinition(this, 'AutoSimProgramJobDef', {
       container: new batch.EcsFargateContainerDefinition(this, 'AutoSimProgramContainer', {
         ...common, image: ecs.ContainerImage.fromEcrRepository(runnerRepo, imageTag),
@@ -487,7 +518,9 @@ export class AutoSimAeroStack extends cdk.Stack {
     });
     xlbJob.node.addDependency(nnImages);
     new cdk.CfnOutput(this, 'OutXlbJobDef', { value: xlbJob.jobDefinitionArn });
-    [toolsJob, searchJob, programJob].forEach((job) => job.node.addDependency(images));
+    [toolsJob, searchJob, searchEc2Job, programJob].forEach((job) => job.node.addDependency(images));
+    new cdk.CfnOutput(this, 'OutAutoSimSearchEc2JobDef', { value: searchEc2Job.jobDefinitionArn });
+    new cdk.CfnOutput(this, 'BigCpuQueueArn', { value: bigCpuQueue.jobQueueArn });
     nnJob.node.addDependency(nnImages);
     new cdk.CfnOutput(this, 'OutExpToolsJobDef', { value: toolsJob.jobDefinitionArn });
     new cdk.CfnOutput(this, 'OutNnJobDef', { value: nnJob.jobDefinitionArn });
