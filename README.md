@@ -28,6 +28,12 @@
 
 ![検証 RMSE の推移](docs/results/val_rmse.png)
 
+### AutoSim と NN サロゲートの比較実験（v1）
+
+[実験計画](docs/experiment-plan.md) に沿って、XLB（GPU）で作った 544 条件の後流データで、AutoSim（Claude Fable 5.2）を NN 4 種・低次元モデル・粗い LBM と比べました。結果は [実験 v1 の結果](docs/exp/results-v1.md) にあります。
+
+![学習データ数と誤差](docs/exp/v1/data_size_log.png)
+
 ## 処理の流れ
 
 | # | 処理 | AWS サービス |
