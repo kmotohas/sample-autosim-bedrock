@@ -26,6 +26,12 @@ def gather(root):
         if not (named == method or named.startswith(method + '_')) or data['meta']['run_label'] != run:
             raise ValueError(f'metadata/path mismatch: {path}')
         method = named
+        if method == 'autosim':
+            # E1/E2 (main LLM, main objective) stay 'autosim'; E6 and E7 runs share the size and method
+            # directory, so their labels separate them into their own groups.
+            for prefix, name in (('e6-', 'autosim_e6'), ('e7-claude-opus-', 'autosim_opus'), ('e7-codex-astra-', 'autosim_astra')):
+                if run.startswith(prefix):
+                    method = name
         runs = groups[int(size), split, method]
         if run in runs:
             raise ValueError(f'duplicate run: {path}')
