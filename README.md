@@ -164,4 +164,6 @@ cd infra && npx cdk destroy
 | `docs/results/` | 実行結果のグラフと、Claude が書いた最良のシミュレータ |
 | `emulator/` | 以前の AWS Emulator 版デモ |
 
+ライセンス：[MIT](LICENSE)
+
 参考：[AutoSim](https://github.com/SakanaAI/AutoSim) ・ [AWS Batch on Fargate](https://docs.aws.amazon.com/batch/latest/userguide/fargate.html) ・ [Bedrock の global クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)
