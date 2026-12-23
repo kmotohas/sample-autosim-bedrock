@@ -28,6 +28,12 @@
 
 ![検証 RMSE の推移](docs/results/val_rmse.png)
 
+### AutoSim と NN サロゲートの比較実験（v1）
+
+[実験計画](docs/experiment-plan.md) に沿って、XLB（GPU）で作った 544 条件の後流データで、AutoSim（Claude Fable 5.2）を NN 4 種・低次元モデル・粗い LBM と比べました。結果は [実験 v1 の結果](docs/exp/results-v1.md) にあります。
+
+![学習データ数と誤差](docs/exp/v1/data_size_log.png)
+
 ## 処理の流れ
 
 | # | 処理 | AWS サービス |
@@ -79,12 +85,6 @@ AutoSim には「4 フレームから 20 フレーム先までの後流を、未
 
 - **Fargate では bubblewrap が使えません**（非特権ユーザー名前空間が無効）。そのため AutoSim のエージェント用サンドボックスは働かず、Claude Code はコンテナ内のファイル（検証・テストデータを含む）を読めます。ジョブは `agentIsolation: container-only` を記録します。境界はコンテナ・IAM・ネットワークで作っています。
   - 対策：1 つのデータ境界（車種・プロジェクト）ごとに 1 スタックをデプロイします。カーネル分離が必要なら、bubblewrap が動く EC2 コンピューティング環境に切り替えます。
-- **global 推論プロファイルは、推論を世界中の商用リージョンへ転送する場合があります**。データを国内に留める必要があるときは、日本国内だけで処理する推論プロファイルに切り替えます。
-
-```sh
-npx cdk deploy -c bedrockInferenceProfileId=jp.anthropic.claude-opus-5-5
-```
-
 - CodeBuild はイメージ取得のため VPC 外で動き、public.ecr.aws・ghcr.io・npm・PyPI・Debian から取得します。社内ミラーを使う場合は Dockerfile のベースイメージと取得元を差し替えます。
 
 ## 前提
@@ -163,5 +163,7 @@ cd infra && npx cdk destroy
 | `docs/architecture/` | 構成図（draw.io の `.drawio`、PNG、SVG）と生成・書き出しスクリプト |
 | `docs/results/` | 実行結果のグラフと、Claude が書いた最良のシミュレータ |
 | `emulator/` | 以前の AWS Emulator 版デモ |
+
+ライセンス：[MIT](LICENSE)
 
 参考：[AutoSim](https://github.com/SakanaAI/AutoSim) ・ [AWS Batch on Fargate](https://docs.aws.amazon.com/batch/latest/userguide/fargate.html) ・ [Bedrock の global クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)

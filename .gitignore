@@ -5,3 +5,4 @@ __pycache__/
 infra/node_modules/
 infra/cdk.out/
 results/
+.exp-jobs/

@@ -2,6 +2,8 @@
 
 実 AWS 環境（ap-northeast-1）で、64 条件の CFD スイープと 10 反復の AutoSim 探索を実行した結果です。
 
+AutoSim と NN サロゲートの比較実験（v1）の結果は [`exp/results-v1.md`](exp/results-v1.md) にあります。
+
 ## 実行条件
 
 | 項目 | 値 |

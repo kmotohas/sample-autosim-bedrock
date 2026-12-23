@@ -7,6 +7,7 @@ WORKDIR /opt/sim
 COPY sim/pyproject.toml sim/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY sim/cfd ./cfd
+COPY sim/pilot ./pilot
 COPY containers/cfd-solver/requirements.txt containers/cfd-solver/entry.py ./
 RUN uv pip install --python /opt/venv/bin/python --no-cache -r requirements.txt \
  && useradd --uid 1001 --create-home solver && mkdir -p /work && chown solver /work

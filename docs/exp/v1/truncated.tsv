@@ -1,0 +1,4 @@
+e6-fable-38-2-r	0d58aa93-982c-400b-b57a-739938077cb6	accepted: stopped at iteration 17/20 (exit 25, agent call cap 2520 s); reported version used
+e1-fable-38-1-r	46b21afa-b611-4da3-8ac3-49d9db4e938a	accepted: 20/20 iterations done, exit 25 from a late selection call over the 2520 s cap; reported V19 used
+e6-fable-38-3-r	f3441581-1b57-4946-9d36-194d3f603054	accepted: stopped at iteration 16/20 (exit 25, agent call cap 2520 s); reported V13 used
+e2-fable-384-2-r4	ee4635df-2123-4d96-9617-9113301eee81	accepted: stopped at iteration 16/20 (exit 25, agent call cap 2520 s); reported V14 used
