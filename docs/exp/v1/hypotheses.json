@@ -588,7 +588,7 @@
      "train_size": 384,
      "run_label": "e2-fable-384-3-r4",
      "seed": 0,
-     "candidate": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/autosim/e2-fable-384-3-r4/run/attempts/9486c8da-a4b6-4ab5-a1a3-4a22cdfd06c2/candidate.py"
+     "candidate": "s3://<data-bucket>/exp/v1/autosim/e2-fable-384-3-r4/run/attempts/9486c8da-a4b6-4ab5-a1a3-4a22cdfd06c2/candidate.py"
     },
     {
      "method": "coarse_lbm",
@@ -684,7 +684,7 @@
      ],
      "median_s": 6.240108714499996,
      "p95_s": 6.469801809650008,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-convnext-384-lr3e-4-w42-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-convnext-384-lr3e-4-w42-s0/best.pt"
     },
     {
      "method": "convnext",
@@ -732,7 +732,7 @@
      ],
      "median_s": 1.1459677194999927,
      "p95_s": 1.147626540549996,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-convnext-384-lr3e-4-w42-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-convnext-384-lr3e-4-w42-s0/best.pt"
     },
     {
      "method": "fno",
@@ -780,7 +780,7 @@
      ],
      "median_s": 31.323733202999975,
      "p95_s": 31.571214477249974,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-fno-384-lr3e-4-w128-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-fno-384-lr3e-4-w128-s0/best.pt"
     },
     {
      "method": "fno",
@@ -828,7 +828,7 @@
      ],
      "median_s": 1.1324583759999314,
      "p95_s": 1.133312566549978,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-fno-384-lr3e-4-w128-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-fno-384-lr3e-4-w128-s0/best.pt"
     },
     {
      "method": "hybrid",
@@ -1794,7 +1794,7 @@
      ],
      "median_s": 6.027693804000009,
      "p95_s": 6.131618886299985,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-unet-384-lr1e-4-w64-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-unet-384-lr1e-4-w64-s0/best.pt"
     },
     {
      "method": "unet",
@@ -1842,7 +1842,7 @@
      ],
      "median_s": 0.8109896265000032,
      "p95_s": 0.8132843869000368,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-unet-384-lr1e-4-w64-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-unet-384-lr1e-4-w64-s0/best.pt"
     },
     {
      "method": "unet_multistep",
@@ -1890,7 +1890,7 @@
      ],
      "median_s": 2.3107056865000004,
      "p95_s": 2.378538051599979,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-unet_multistep-384-lr1e-4-w32-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-unet_multistep-384-lr1e-4-w32-s0/best.pt"
     },
     {
      "method": "unet_multistep",
@@ -1938,7 +1938,7 @@
      ],
      "median_s": 0.3014915649999921,
      "p95_s": 0.30227694204999694,
-     "checkpoint": "s3://autosimaerostack-databuckete3889a50-albwab01dtua/exp/v1/nn/nn-unet_multistep-384-lr1e-4-w32-s0/best.pt"
+     "checkpoint": "s3://<data-bucket>/exp/v1/nn/nn-unet_multistep-384-lr1e-4-w32-s0/best.pt"
     },
     {
      "method": "xlb",
